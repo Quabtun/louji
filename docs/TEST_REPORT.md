@@ -17,8 +17,8 @@
 | Android Lint | 0 error，26 warning | `app/build/reports/lint-results-debug.html` |
 | Mimosa 深度安全扫描 | 0 findings，72 packages | `scan-2026-12-02T04-06-05.379Z-8f064c369af3` |
 | 可访问性（TalkBack + 2.0× 字体） | 列表/详情/表单内容描述正确、2.0× 可滚动不裁剪 | `docs/ACCESSIBILITY.md` |
-| Release APK | v2.4.0 已签名（versionCode 37，universal + 双 ABI 拆包），发布 GitHub Release（universal + 双 ABI 共 6 个资产） | `apksigner verify` 通过；2.3.0 → 2.4.0 覆盖安装验证见第 6 节（发布后执行） |
-| 应用内更新 E2E | 2.3.0 检查更新发现 v2.4.0 并完成下载安装（发布后验证） | 见第 6 节 |
+| Release APK | v2.4.0 已签名（versionCode 37，universal + 双 ABI 拆包），已发布 GitHub Release（universal + 双 ABI 共 6 个资产） | `apksigner verify` 通过；2.3.0 → 2.4.0 应用内覆盖安装成功、旧记录保留 |
+| 应用内更新 E2E | 2.3.0「检查更新」发现 v2.4.0 → 应用内下载 50.5MB → 授权未知来源 → 安装 → 2.4.0 启动且记录保留 | `docs/test-report/screens/release-04…10` |
 
 > v2.4.0 说明：本轮「主页精简 / AI 接入 / 敏感信息不出本地」三组改造的专项调试报告见
 > `docs/test-report/home-swipe-search-cleanup-2026-12-02.md` 与 `docs/test-report/privacy-redaction-2026-12-02.md`；
