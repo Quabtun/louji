@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.quabtun.louji.R
 import com.quabtun.louji.data.LocalMediaStore
+import com.quabtun.louji.data.ai.AiExtractedRecord
 import com.quabtun.louji.model.AttachmentCategory
 import com.quabtun.louji.model.ClimbReasons
 import com.quabtun.louji.model.Gender
@@ -133,6 +134,7 @@ fun RecordEditScreen(
     var pendingFillLabel by remember { mutableStateOf("剪贴板") }
     var pendingDiff by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingAfterApply by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingAi by remember { mutableStateOf<AiExtractedRecord?>(null) }
     var showCategorySheetFor by remember { mutableStateOf<Long?>(null) }
     var showPendingCategoryFor by remember { mutableStateOf<Int?>(null) }
     var annotatingPending by remember { mutableStateOf<com.quabtun.louji.model.MediaDraft?>(null) }
@@ -190,11 +192,20 @@ fun RecordEditScreen(
                     coordinateHint = null
                     val current = viewModel.ui.value.draft.location
                     if (explicit || current.isBlank() || current == previousLocation) {
-                        viewModel.setLocationWithCoordinates(
-                            result.place,
-                            result.latitude,
-                            result.longitude,
-                        )
+                        if (explicit) {
+                            viewModel.setLocationWithCoordinates(
+                                result.place,
+                                result.latitude,
+                                result.longitude,
+                            )
+                        } else {
+                            // 开屏静默自动定位：标记为占坑，AI 识别后可直接覆盖为订单地址。
+                            viewModel.setAutoLocatedLocation(
+                                result.place,
+                                result.latitude,
+                                result.longitude,
+                            )
+                        }
                     } else {
                         // A slow async fix must never overwrite what the rider just typed.
                         viewModel.setCoordinates(result.latitude, result.longitude)
@@ -246,6 +257,26 @@ fun RecordEditScreen(
         pendingPaste = parsed
     }
 
+    /**
+     * AI 结果的统一写入：无冲突（空白新建单 + 自动定位占坑单）时零弹窗直接全量填入，
+     * 有用户手填冲突时弹「全部覆盖 / 只补空白项」确认。
+     */
+    fun requestApplyAi(extracted: AiExtractedRecord) {
+        val diff = ui.draft.pendingAiDiff(extracted, ui.locationAutoFilled)
+        if (diff.isEmpty()) {
+            viewModel.applyAiExtracted(extracted, overwrite = false)
+            val names = extracted.labels()
+            scope.launch {
+                snackbar.showSnackbar(
+                    if (names.isEmpty()) "AI 已识别" else "AI 已自动填入：" + names.joinToString("、"),
+                )
+            }
+            return
+        }
+        pendingAi = extracted
+        pendingDiff = diff
+    }
+
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
@@ -270,6 +301,7 @@ fun RecordEditScreen(
                 uri = it,
                 attach = true,
                 onParsed = { parsed -> requestApply(parsed, "识图") },
+                onAiExtracted = { extracted -> requestApplyAi(extracted) },
             )
         }
     }
@@ -301,11 +333,20 @@ fun RecordEditScreen(
         viewModel.parsePastedTextForFill(text) { result ->
             val extracted = result.extracted
             if (result.usedAi && extracted != null) {
-                viewModel.applyAiExtracted(extracted, overwrite = false)
+                requestApplyAi(extracted)
                 return@parsePastedTextForFill
             }
             if (result.parsed.isEmpty) {
-                scope.launch { snackbar.showSnackbar("没识别到订单信息，可手动填写") }
+                val reason = result.fallbackReason
+                scope.launch {
+                    snackbar.showSnackbar(
+                        if (reason != null) {
+                            "AI 未能识别：$reason"
+                        } else {
+                            "没识别到订单信息，可手动填写"
+                        },
+                    )
+                }
                 return@parsePastedTextForFill
             }
             requestApply(result.parsed, "剪贴板")
@@ -1072,6 +1113,46 @@ fun RecordEditScreen(
         )
     }
 
+    pendingAi?.let { extracted ->
+        AlertDialog(
+            onDismissRequest = { pendingAi = null },
+            title = { Text("AI 识别结果与已填内容不同") },
+            text = {
+                Column {
+                    Text(
+                        text = "以下字段会被替换：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    pendingDiff.forEach { line ->
+                        Text(line, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingAi = null
+                        pendingDiff = emptyList()
+                        viewModel.applyAiExtracted(extracted, overwrite = true)
+                        scope.launch { snackbar.showSnackbar("已全部覆盖填入") }
+                    },
+                ) { Text("全部覆盖填入") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pendingAi = null
+                        pendingDiff = emptyList()
+                        viewModel.applyAiExtracted(extracted, overwrite = false)
+                        scope.launch { snackbar.showSnackbar("已只补空白项") }
+                    },
+                ) { Text("只补空白项") }
+            },
+        )
+    }
+
     ui.duplicateConflict?.let { conflict ->
         val listLabel = if (conflict.trustList == TrustList.WHITELIST) "白名单" else "黑名单"
         AlertDialog(
@@ -1251,6 +1332,57 @@ internal fun RecordDraft.pendingDiff(parsed: ParsedOrder): List<String> = buildL
     cmp("尾号", phoneTail, parsed.phoneTail)
     cmp("楼层", floor, parsed.floor)
     cmp("房号", roomNo, parsed.roomNo)
+}
+
+/** 用户手填字段与 AI 结果的冲突清单；自动定位占坑的 location 不算冲突。 */
+internal fun RecordDraft.pendingAiDiff(
+    ai: AiExtractedRecord,
+    locationAutoFilled: Boolean,
+): List<String> = buildList {
+    fun cmp(label: String, current: String, incoming: String?) {
+        val next = incoming?.trim().orEmpty()
+        if (next.isNotEmpty() && current.isNotBlank() && current.trim() != next) {
+            add("· $label：${current.trim()} → $next")
+        }
+    }
+    fun cmpTri(label: String, current: TriState, incoming: TriState?) {
+        if ((incoming == TriState.YES || incoming == TriState.NO) &&
+            (current == TriState.YES || current == TriState.NO) &&
+            current != incoming
+        ) {
+            add("· $label：${current.label()} → ${incoming.label()}")
+        }
+    }
+
+    if (!locationAutoFilled) cmp("位置", location, ai.location)
+    cmp("房号", roomNo, ai.roomNo)
+    cmp("楼层", floor, ai.floor)
+    cmp("尾号", phoneTail, ai.phoneTail)
+    cmp("爬楼说明", climbNote, ai.climbNote)
+    cmp("备注", remark, ai.remark)
+    cmpTri("门状态", doorIntact, ai.doorIntact)
+    cmpTri("可否从上面开", canOpenFromAbove, ai.canOpenFromAbove)
+    cmpTri("会下楼", willComeDown, ai.willComeDown)
+    if (ai.gender == Gender.MALE || ai.gender == Gender.FEMALE) {
+        if ((gender == Gender.MALE || gender == Gender.FEMALE) && gender != ai.gender) {
+            add("· 性别：${gender.label()} → ${ai.gender.label()}")
+        }
+    }
+    if (ai.trustList != null && ai.trustList != TrustList.WHITELIST && trustList != ai.trustList) {
+        add("· 名单：${trustList.name} → ${ai.trustList.name}")
+    }
+}
+
+private fun TriState.label(): String = when (this) {
+    TriState.YES -> "是"
+    TriState.NO -> "否"
+    TriState.UNKNOWN -> "未知"
+}
+
+private fun Gender.label(): String = when (this) {
+    Gender.MALE -> "男"
+    Gender.FEMALE -> "女"
+    Gender.UNKNOWN -> "未知"
 }
 
 /** "已提取：位置 · 房号 · 尾号" plus a red reminder for required fields the parse missed. */

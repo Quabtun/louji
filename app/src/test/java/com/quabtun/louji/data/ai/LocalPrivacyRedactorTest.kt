@@ -1,5 +1,6 @@
 package com.quabtun.louji.data.ai
 
+import com.quabtun.louji.model.TriState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -170,5 +171,42 @@ class LocalPrivacyRedactorTest {
             LocalPrivacyRedactor.sanitizeExternalDestinationName("阳光花园 尾号1234"),
         )
         assertEquals("阳光花园 3 栋", LocalPrivacyRedactor.sanitizeExternalDestinationName("阳光花园 3 栋"))
+    }
+
+    // 9. 业务句不被误脱敏成 [NAME]；真实姓名仍严格脱敏。
+    @Test
+    fun businessPhrasesAreNotRedactedAsNames() {
+        val business = LocalPrivacyRedactor.redactForCloud("客户：会下楼拿 顾客：放门口别敲门")
+        assertTrue(business.redactedText.contains("会下楼拿"))
+        assertTrue(business.redactedText.contains("放门口别敲门"))
+        assertFalse(business.redactedText.contains("客户：[NAME]"))
+        assertFalse(business.redactedText.contains("顾客：[NAME]"))
+
+        val names = LocalPrivacyRedactor.redactForCloud("收件人：张三先生 联系人：李四")
+        assertTrue(names.redactedText.contains("收件人：[NAME]先生"))
+        assertTrue(names.redactedText.contains("联系人：[NAME]"))
+        assertFalse(names.redactedText.contains("张三"))
+        assertFalse(names.redactedText.contains("李四"))
+    }
+
+    // 10. 外卖掩码号脱敏成 [PHONE] 的同时，本地尾号精准回填。
+    @Test
+    fun maskedPhoneTailIsExtractedLocally() {
+        val result = LocalPrivacyRedactor.redactForCloud("联系 138****5678 请回电")
+        assertEquals("5678", result.localPhoneTail)
+        assertTrue(result.redactedText.contains("[PHONE]"))
+        assertFalse(result.redactedText.contains("5678"))
+    }
+
+    // 11. enrichExtractedRecord 本地互补：拆粘连房号、补尾号/楼层/下楼决策。
+    @Test
+    fun enrichExtractedRecordFillsMissingFromLocalRules() {
+        val cleaned = AiExtractedRecord(location = "阳光花园3栋1804")
+        val enriched = enrichExtractedRecord(cleaned, "阳光花园3栋1804 尾号4821 会下楼拿")
+        assertEquals("阳光花园3栋", enriched.location)
+        assertEquals("1804", enriched.roomNo)
+        assertEquals("1", enriched.floor)
+        assertEquals("4821", enriched.phoneTail)
+        assertEquals(TriState.YES, enriched.willComeDown)
     }
 }

@@ -150,8 +150,10 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
             return
         }
         viewModelScope.launch {
+            // 首次填入有效 API Key 时自动开启 AI，填完保存即可立即生效；之后尊重用户手动开关。
+            val shouldEnable = aiConfig.value.enabled || !newApiKey.isNullOrBlank()
             val result = container.aiConfigStore.saveConfig(
-                enabled = aiConfig.value.enabled,
+                enabled = shouldEnable,
                 providerId = providerId,
                 baseUrl = baseUrl,
                 model = model,

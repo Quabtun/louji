@@ -111,4 +111,45 @@ class AiJsonParserTest {
         assertTrue(result != null)
         assertFalse(result!!.hasUsableFields())
     }
+
+    @Test
+    fun parsesReasoningModelOutputWithThinkFenceAndAliases() {
+        val raw = """
+            <think>先分析一下 {"location":"干扰"} </think>
+            ```json
+            {"location":"阳光花园3栋","room_no":"1804室","floor":"18楼","no_stairs":false,"will_come_down":"会下楼","remark":["放门口","别敲门"]}
+            ```
+        """.trimIndent()
+        val result = AiJsonParser.parseExtractionResponse(raw)!!
+        assertEquals("阳光花园3栋", result.location)
+        assertEquals("1804", result.roomNo)
+        assertEquals("18", result.floor)
+        assertEquals(TriState.NO, result.noStairs)
+        assertEquals(TriState.YES, result.willComeDown)
+        assertEquals("放门口，别敲门", result.remark)
+    }
+
+    @Test
+    fun unwrapsNestedWrapperAndInvertsReverseKeys() {
+        val result = AiJsonParser.parseExtractionResponse(
+            """{"data": {"位置": "万科城2栋", "房号": "601", "楼层": "六楼", "need_climb": true}}""",
+        )!!
+        assertEquals("万科城2栋", result.location)
+        assertEquals("601", result.roomNo)
+        assertEquals("6", result.floor)
+        assertEquals(TriState.NO, result.noStairs)
+    }
+
+    @Test
+    fun nullAndUnknownLiteralsAreTreatedAsAbsent() {
+        val result = AiJsonParser.parseExtractionResponse(
+            """{"location":"null","remark":"无","floor":"未知","noStairs":"未知","doorIntact":"UNKNOWN","phoneTail":"暂无"}""",
+        )!!
+        assertNull(result.location)
+        assertNull(result.remark)
+        assertNull(result.floor)
+        assertNull(result.noStairs)
+        assertNull(result.doorIntact)
+        assertNull(result.phoneTail)
+    }
 }

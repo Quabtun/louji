@@ -182,6 +182,8 @@ private fun LouJiRoot(
     var showBackupReminder by remember { mutableStateOf(false) }
     var searchFocusTick by remember { mutableIntStateOf(0) }
     var openTrashTick by remember { mutableIntStateOf(0) }
+    var mapFocusRecordId by remember { mutableStateOf<Long?>(null) }
+    var mapFocusTick by remember { mutableIntStateOf(0) }
     var shareBusy by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -235,6 +237,13 @@ private fun LouJiRoot(
                 launchSingleTop = true
                 restoreState = true
             }
+        }
+
+        // 从记录表/详情跳入地图并聚焦该记录；无坐标时地图侧会自动解析或进入点选绑定。
+        fun openRecordOnMap(recordId: Long) {
+            mapFocusRecordId = recordId
+            mapFocusTick++
+            switchTab(ROUTE_MAP)
         }
 
         suspend fun prepareSharedOrder(payload: SharePayload): PreparedShare {
@@ -417,6 +426,7 @@ private fun LouJiRoot(
                                     navController.navigate(editRoute(trustList = trustList))
                                 },
                                 onOpenDetail = { id -> navController.navigate("detail/$id") },
+                                onOpenOnMap = { id -> openRecordOnMap(id) },
                                 openTrashTick = openTrashTick,
                                 focusSearchTick = searchFocusTick,
                                 onOpenTrashConsumed = { openTrashTick = 0 },
@@ -428,6 +438,9 @@ private fun LouJiRoot(
                             MapScreen(
                                 viewModel = viewModel,
                                 onOpenDetail = { id -> navController.navigate("detail/$id") },
+                                focusRecordId = mapFocusRecordId,
+                                focusRecordTick = mapFocusTick,
+                                onFocusRecordConsumed = { mapFocusRecordId = null },
                                 onCreateAt = { location, latitude, longitude ->
                                     navController.navigate(
                                         editRoute(
@@ -551,6 +564,7 @@ private fun LouJiRoot(
                                 onOpenMediaScreen = { id ->
                                     navController.navigate("record-media/$id")
                                 },
+                                onOpenOnMap = { id -> openRecordOnMap(id) },
                                 mediaProToolsEnabled = settings.enableMediaProTools,
                                 showEmptyDetailFields = settings.showEmptyDetailFields,
                                 batchAndArchiveEnabled = settings.enableBatchAndArchive,

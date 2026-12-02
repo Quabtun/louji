@@ -19,16 +19,29 @@ object LocalPrivacyRedactor {
 
     /** 云端 AI 出站前强制调用的完整脱敏管线。 */
     fun redactForCloud(rawText: String): RedactionResult {
-        // 第一步：本地提取 4 位尾号（先复用 ClipboardOrderParser，再回退到首个合法手机号后 4 位）。
+        // 第一步：本地提取 4 位尾号（先复用 ClipboardOrderParser，再依次回退到
+        // 完整/掩码手机号后 4 位与「尾号 xxxx」标签），仅存活于本次方法栈，绝不外发。
         val parsedTail = ClipboardOrderParser.parse(rawText).phoneTail
             ?.filter(Char::isDigit)
             ?.takeLast(4)
             ?.takeIf { it.length == 4 }
-        val localPhoneTail = parsedTail ?: PHONE_SEPARATED.find(rawText)
-            ?.value
-            ?.filter(Char::isDigit)
-            ?.takeLast(4)
-            ?.takeIf { it.length == 4 }
+        val localPhoneTail = parsedTail
+            ?: PHONE_SEPARATED.find(rawText)
+                ?.value
+                ?.filter(Char::isDigit)
+                ?.takeLast(4)
+                ?.takeIf { it.length == 4 }
+            ?: MASKED_PHONE.find(rawText)
+                ?.value
+                ?.filter(Char::isDigit)
+                ?.takeLast(4)
+                ?.takeIf { it.length == 4 }
+            ?: PHONE_TAIL_LABEL.find(rawText)
+                ?.groupValues
+                ?.getOrNull(2)
+                ?.filter(Char::isDigit)
+                ?.takeLast(4)
+                ?.takeIf { it.length == 4 }
 
         val counter = IntArray(1)
         val redacted = redactCore(rawText, counter)
@@ -62,6 +75,7 @@ object LocalPrivacyRedactor {
         return extracted.copy(
             location = cleanField(extracted.location),
             roomNo = cleanField(extracted.roomNo),
+            floor = cleanField(extracted.floor),
             climbNote = cleanField(extracted.climbNote),
             remark = cleanField(extracted.remark),
             phoneTail = tail,
@@ -156,10 +170,24 @@ object LocalPrivacyRedactor {
             "${match.groupValues[1]}：[NAME]${match.groupValues[3]}"
         }
         text = redact(text, CUSTOMER_NAME_PLAIN, counter) { match ->
-            "${match.groupValues[1]}：[NAME]"
+            val candidate = match.groupValues[2]
+            if (looksLikeInstruction(candidate)) {
+                // 非人名配送/状态/指令词（如「客户：会下楼拿」「顾客：放门口别敲门」）保持原文，
+                // 以便 AI 后续正确提取 willComeDown / remark。
+                counter[0]--
+                match.value
+            } else {
+                "${match.groupValues[1]}：[NAME]"
+            }
         }
         return text
     }
+
+    /**
+     * 语义保护：候选词含明显非人名的配送/状态/指令字时视为业务句，不做姓名脱敏。
+     */
+    private fun looksLikeInstruction(candidate: String): Boolean =
+        candidate.any { it in NON_NAME_CHARS }
 
     private fun redact(
         text: String,
@@ -173,10 +201,15 @@ object LocalPrivacyRedactor {
 
     private fun cleanField(raw: String?): String? {
         if (raw == null) return null
-        val cleaned = PLACEHOLDER_TOKEN.replace(raw, "")
+        var cleaned = PLACEHOLDER_TOKEN.replace(raw, "")
             .replace(Regex("""\s+"""), " ")
             .trim()
-        return cleaned.takeIf { it.isNotEmpty() }
+        // 修剪脱敏残留的孤立标点（开头/结尾的 ：,、 等）。
+        cleaned = cleaned.trim('：', ':', '，', ',', '、', '。', '；', ';', '·', '|', '-')
+        // 去除尾部悬挂的标签（如脱敏后只剩「收件人：」「尾号：」）。
+        cleaned = DANGLING_LABEL.replace(cleaned, " ")
+        cleaned = cleaned.trim('：', ':', '，', ',', '、', '。', '；', ';', '·', '|', '-')
+        return cleaned.trim().takeIf { it.isNotEmpty() }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -264,4 +297,16 @@ object LocalPrivacyRedactor {
     )
 
     private const val FALLBACK_DESTINATION = "目的地"
+
+    /** 明显非人名的配送/状态/指令字；命中即视为业务句，不做姓名脱敏。 */
+    private val NON_NAME_CHARS = setOf(
+        '会', '不', '下', '上', '楼', '别', '放', '门', '敲', '电', '梯', '爬',
+        '黑', '白', '男', '女', '好', '差', '坏', '说', '要', '让', '在', '已',
+        '未', '无', '有', '送', '拿', '取', '打', '联', '系', '备', '注', '需',
+    )
+
+    /** 脱敏后尾部悬挂的字段标签（如只剩「收件人：」「尾号：」）。 */
+    private val DANGLING_LABEL = Regex(
+        """(?:收件人|收货人|联系人|顾客|客户|下单人|尾号|后四位|尾数)\s*[:：]?\s*$""",
+    )
 }

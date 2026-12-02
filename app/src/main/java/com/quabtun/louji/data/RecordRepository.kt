@@ -101,6 +101,15 @@ class RecordRepository(
         recordDao.observeRecordsWithCoordinates()
             .map { records -> records.map { it.withOrderedAttachments() } }
 
+    fun observeActiveRecords(): Flow<List<RecordWithAttachments>> =
+        recordDao.observeActiveRecords()
+            .map { records -> records.map { it.withOrderedAttachments() } }
+
+    suspend fun updateRecordCoordinates(id: Long, latitude: Double, longitude: Double) {
+        if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return
+        recordDao.updateCoordinates(id, latitude, longitude, clock())
+    }
+
     fun observeStats(): Flow<RecordStats> = recordDao.observeStats(startOfMonth(clock()))
 
     fun observeInsights(since: Long = 0L, until: Long = Long.MAX_VALUE): Flow<RecordInsights> =
@@ -147,8 +156,20 @@ class RecordRepository(
             removedAttachmentIds.mapNotNull { attachmentDao.getById(it) }
         }
 
+        val location = draft.location.trim()
+        // 无坐标记录自动继承同地址已有坐标，保证手动填表/粘贴/OCR/AI/分享创建的同址记录立刻上地图。
+        val resolvedCoordinates = if (draft.latitude != null && draft.longitude != null &&
+            draft.latitude in -90.0..90.0 && draft.longitude in -180.0..180.0
+        ) {
+            draft.latitude to draft.longitude
+        } else if (location.isNotBlank()) {
+            recordDao.findLatestCoordinatesForLocation(location)
+                ?.let { it.latitude to it.longitude }
+        } else {
+            null
+        }
+
         val savedId = database.withTransaction {
-            val location = draft.location.trim()
             val existing = recordId?.let { recordDao.getRecord(it) }?.record
             val id = if (existing == null) {
                 recordDao.insert(
@@ -175,8 +196,8 @@ class RecordRepository(
                         elevatorType = draft.elevatorType,
                         deliveryMethod = draft.deliveryMethod,
                         isWarning = draft.isWarning,
-                        latitude = draft.latitude,
-                        longitude = draft.longitude,
+                        latitude = resolvedCoordinates?.first,
+                        longitude = resolvedCoordinates?.second,
                         trustList = draft.trustList,
                     ),
                 )
@@ -203,8 +224,8 @@ class RecordRepository(
                         elevatorType = draft.elevatorType,
                         deliveryMethod = draft.deliveryMethod,
                         isWarning = draft.isWarning,
-                        latitude = draft.latitude,
-                        longitude = draft.longitude,
+                        latitude = resolvedCoordinates?.first,
+                        longitude = resolvedCoordinates?.second,
                         trustList = draft.trustList,
                     ),
                 )

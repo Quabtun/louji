@@ -7,9 +7,15 @@
 package com.quabtun.louji.ui.map
 
 import android.Manifest
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -18,6 +24,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -72,7 +79,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -89,12 +98,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amap.api.maps.AMap
 import com.amap.api.maps.CameraUpdateFactory
 import com.amap.api.maps.MapView
 import com.amap.api.maps.model.BitmapDescriptor
 import com.amap.api.maps.model.BitmapDescriptorFactory
+import com.amap.api.maps.model.CameraPosition
 import com.amap.api.maps.model.LatLng
 import com.amap.api.maps.model.LatLngBounds
 import com.amap.api.maps.model.Marker
@@ -117,8 +128,11 @@ import com.quabtun.louji.util.ExternalMapNavigator
 import com.quabtun.louji.util.LocationHelper
 import com.quabtun.louji.util.formatFriendlyTime
 import com.quabtun.louji.util.placeDisplay
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -127,6 +141,9 @@ fun MapScreen(
     viewModel: MapViewModel,
     onOpenDetail: (Long) -> Unit,
     onCreateAt: (String, Double, Double) -> Unit,
+    focusRecordId: Long? = null,
+    focusRecordTick: Int = 0,
+    onFocusRecordConsumed: () -> Unit = {},
 ) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -149,6 +166,14 @@ fun MapScreen(
         if (message != null) {
             snackbar.showSnackbar(message)
             viewModel.clearMessage()
+        }
+    }
+
+    // 记录表/详情页跳入地图：聚焦该记录（无坐标则自动解析或进入点选绑定），随后清空请求。
+    LaunchedEffect(focusRecordId, focusRecordTick) {
+        if (focusRecordId != null) {
+            viewModel.focusRecordFromLedger(context, focusRecordId)
+            onFocusRecordConsumed()
         }
     }
 
@@ -252,6 +277,7 @@ private fun BoxScope.MapCanvas(
         mutableStateOf(if (isDark) MapBaseLayer.NIGHT else MapBaseLayer.STANDARD)
     }
     var searchPanelOpen by rememberSaveable { mutableStateOf(false) }
+    var showUnlocatedPanel by rememberSaveable { mutableStateOf(false) }
     val clusterColor = MaterialTheme.colorScheme.primary
     val mapResult = remember {
         runCatching {
@@ -265,6 +291,10 @@ private fun BoxScope.MapCanvas(
     // MapView.getMap() is only valid after onCreate(); state lets every effect wait for it.
     var mapReady by remember(mapView) { mutableStateOf(false) }
     var mapLoaded by remember(mapView) { mutableStateOf(false) }
+    // Live tilt/bearing mirrored from the camera so toolbar controls stay in sync with gestures.
+    var mapBearing by remember { mutableStateOf(0f) }
+    var syncingPerspective by remember { mutableStateOf(false) }
+    val deviceAzimuth = rememberDeviceAzimuth(context, lifecycleOwner)
     if (mapView == null) {
         MapFallbackScreen(
             markers = ui.allMarkers,
@@ -314,6 +344,7 @@ private fun BoxScope.MapCanvas(
                     setOnMapLongClickListener(null)
                     setOnMapLoadedListener(null)
                     setOnPOIClickListener(null)
+                    setOnCameraChangeListener(null)
                     isMyLocationEnabled = false
                 }
             }
@@ -334,9 +365,26 @@ private fun BoxScope.MapCanvas(
             aMap.uiSettings.setZoomControlsEnabled(false)
             aMap.uiSettings.setMyLocationButtonEnabled(false)
             aMap.uiSettings.setScaleControlsEnabled(true)
-            aMap.uiSettings.setCompassEnabled(true)
+            // 内置指南针会被顶部搜索栏遮挡，改由右侧工具栏的自绘指南针按钮接管。
+            aMap.uiSettings.setCompassEnabled(false)
             aMap.showBuildings(true)
         }
+        aMap.setOnCameraChangeListener(object : AMap.OnCameraChangeListener {
+            override fun onCameraChange(position: CameraPosition) {
+                mapBearing = position.bearing
+                if (syncingPerspective) return
+                val current = viewModel.ui.value.perspective
+                val tilt = position.tilt
+                val next = when {
+                    tilt >= 30f && current == MapPerspective.VIEW_2D -> MapPerspective.VIEW_3D
+                    tilt <= 5f && current == MapPerspective.VIEW_3D -> MapPerspective.VIEW_2D
+                    else -> null
+                }
+                if (next != null) viewModel.setPerspective(next)
+            }
+
+            override fun onCameraChangeFinish(position: CameraPosition) = Unit
+        })
         aMap.setOnMarkerClickListener { marker ->
             searchPanelOpen = false
             focusManager.clearFocus()
@@ -417,6 +465,26 @@ private fun BoxScope.MapCanvas(
         runCatching { aMap.isTrafficEnabled = ui.trafficEnabled }
     }
 
+    // 2D/3D 视角：按钮或手势改状态后，用 changeTilt 平滑过渡俯仰角（0° ↔ 45°）。
+    LaunchedEffect(mapView, mapReady, ui.perspective) {
+        if (!mapReady) return@LaunchedEffect
+        val aMap = runCatching { mapView.map }.getOrNull() ?: return@LaunchedEffect
+        val targetTilt = ui.perspective.tilt
+        val currentTilt = runCatching { aMap.cameraPosition.tilt }.getOrDefault(targetTilt)
+        if (abs(currentTilt - targetTilt) < 1f) return@LaunchedEffect
+        syncingPerspective = true
+        runCatching {
+            aMap.animateCamera(
+                CameraUpdateFactory.changeTilt(targetTilt),
+                420L,
+                object : AMap.CancelableCallback {
+                    override fun onFinish() { syncingPerspective = false }
+                    override fun onCancel() { syncingPerspective = false }
+                },
+            )
+        }.onFailure { syncingPerspective = false }
+    }
+
     LaunchedEffect(mapView, mapReady, hasPermission) {
         if (!mapReady) return@LaunchedEffect
         val aMap = runCatching { mapView.map }.getOrNull() ?: return@LaunchedEffect
@@ -428,6 +496,7 @@ private fun BoxScope.MapCanvas(
             val style = MyLocationStyle()
                 .myLocationType(MyLocationStyle.LOCATION_TYPE_LOCATION_ROTATE_NO_CENTER)
                 .showMyLocation(true)
+                .myLocationIcon(MapPinIcons.myLocationDescriptor(statusColors.info, density))
                 .strokeColor(statusColors.info.copy(alpha = 0.45f).toArgb())
                 .radiusFillColor(statusColors.info.copy(alpha = 0.12f).toArgb())
             aMap.myLocationStyle = style
@@ -885,6 +954,69 @@ private fun BoxScope.MapCanvas(
                 }
             }
         }
+        // 绑定引导：提示在地图上点击/长按为记录设位置。
+        ui.bindingRecord?.let { binding ->
+            Surface(
+                modifier = Modifier.fillMaxWidth().testTag("map_binding_banner"),
+                shape = RoundedCornerShape(12.dp),
+                color = statusColors.infoContainer,
+                contentColor = statusColors.onInfoContainer,
+                border = BorderStroke(1.dp, statusColors.info.copy(alpha = 0.28f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "点击或长按地图为「${binding.location}」设置位置",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(onClick = viewModel::cancelBindingRecord) { Text("取消") }
+                }
+            }
+        }
+        // 未定位记录入口：一键自动解析 + 手动点选绑定。
+        if (ui.unlocatedRecords.isNotEmpty()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().testTag("map_unlocated_chip"),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                ),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${ui.unlocatedRecords.size} 条记录未定位",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    TextButton(
+                        onClick = { viewModel.syncUnlocatedRecords(context) },
+                        enabled = !ui.resolvingUnlocated,
+                    ) {
+                        if (ui.resolvingUnlocated) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Text("自动解析")
+                        }
+                    }
+                    TextButton(onClick = { showUnlocatedPanel = true }) { Text("手动绑定") }
+                }
+            }
+        }
     }
 
     // ---- Right floating toolbar ----
@@ -894,6 +1026,21 @@ private fun BoxScope.MapCanvas(
             .padding(end = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        MapCompassButton(
+            bearing = mapBearing,
+            azimuth = deviceAzimuth,
+            tag = "map_compass",
+            onClick = {
+                runCatching {
+                    mapView.map?.animateCamera(CameraUpdateFactory.changeBearing(0f), 320L, null)
+                }
+            },
+        )
+        MapPerspectiveButton(
+            perspective = ui.perspective,
+            tag = "map_perspective",
+            onClick = viewModel::togglePerspective,
+        )
         MapControlButton(
             iconRes = R.drawable.ic_locate,
             label = "回到当前位置",
@@ -1075,6 +1222,30 @@ private fun BoxScope.MapCanvas(
                 },
             )
         }
+        AnimatedVisibility(
+            visible = showUnlocatedPanel &&
+                ui.pickedPoint == null &&
+                selected == null &&
+                expandedCluster == null,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+        ) {
+            UnlocatedRecordsCard(
+                records = ui.unlocatedRecords,
+                resolving = ui.resolvingUnlocated,
+                onResolveAll = { viewModel.syncUnlocatedRecords(context) },
+                onBindToCurrent = { record ->
+                    viewModel.bindRecordToCurrentLocation(context, record)
+                },
+                onPickOnMap = { record ->
+                    showUnlocatedPanel = false
+                    viewModel.startBindingRecord(record)
+                },
+                onOpenDetail = { record -> onOpenDetail(record.recordId) },
+                onClose = { showUnlocatedPanel = false },
+            )
+        }
     }
 }
 
@@ -1136,6 +1307,92 @@ private fun MapControlButton(
                     )
                 }
             }
+        }
+    }
+}
+
+/** 指南针：指针按设备航向旋转，点击把地图回到正北。 */
+@Composable
+private fun MapCompassButton(
+    bearing: Float,
+    azimuth: Float?,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    val needleRotation = azimuth?.let { -it } ?: -bearing
+    val centerDotColor = MaterialTheme.colorScheme.onSurface
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.size(48.dp).testTag(tag),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+        ),
+        shadowElevation = 4.dp,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize().padding(10.dp)) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val radius = size.minDimension / 2f
+            rotate(needleRotation, center) {
+                // 北指针（红）与南指针（灰）
+                drawLine(
+                    color = Color(0xFFE53935),
+                    start = center,
+                    end = Offset(center.x, center.y - radius),
+                    strokeWidth = 3f,
+                )
+                drawLine(
+                    color = Color(0xFFBDBDBD),
+                    start = center,
+                    end = Offset(center.x, center.y + radius),
+                    strokeWidth = 3f,
+                )
+            }
+            drawCircle(
+                color = centerDotColor,
+                radius = 2.5f,
+                center = center,
+            )
+        }
+    }
+}
+
+/** 2D/3D 切换按钮：显示当前视角标签，点击切换并带动俯仰角平滑过渡。 */
+@Composable
+private fun MapPerspectiveButton(
+    perspective: MapPerspective,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    val selected = perspective == MapPerspective.VIEW_3D
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.size(48.dp).testTag(tag),
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+        },
+        contentColor = if (selected) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+        ),
+        shadowElevation = 4.dp,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = perspective.label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+            )
         }
     }
 }
@@ -1590,6 +1847,117 @@ private fun EmptyMapCard(
 }
 
 @Composable
+private fun UnlocatedRecordsCard(
+    records: List<MapUnlocatedRecord>,
+    resolving: Boolean,
+    onResolveAll: () -> Unit,
+    onBindToCurrent: (MapUnlocatedRecord) -> Unit,
+    onPickOnMap: (MapUnlocatedRecord) -> Unit,
+    onOpenDetail: (MapUnlocatedRecord) -> Unit,
+    onClose: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().testTag("map_unlocated_card"),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 10.dp,
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_pin),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "未定位的 ${records.size} 条记录",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "自动解析失败或想手动修正时，可直接绑定到当前位置或地图选点",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
+                    Icon(imageVector = Icons.Filled.Close, contentDescription = "关闭")
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            TextButton(
+                onClick = onResolveAll,
+                enabled = !resolving,
+                modifier = Modifier.align(Alignment.End),
+            ) {
+                if (resolving) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(if (resolving) "正在解析…" else "全部自动解析")
+            }
+            Spacer(Modifier.height(4.dp))
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 300.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                items(records, key = { it.recordId }) { record ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenDetail(record) }
+                            .testTag("map_unlocated_row_${record.recordId}")
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            StatusStamp(noStairs = record.noStairs)
+                            Text(
+                                text = record.location.ifBlank { "未命名位置" },
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = buildString {
+                                    append(placeDisplay(record.floor, record.roomNo))
+                                    append(" · ")
+                                    append(formatFriendlyTime(record.updatedAt))
+                                },
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFeatureSettings = TabularNumbers.fontFeatureSettings,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            TextButton(onClick = { onBindToCurrent(record) }) { Text("定位到此") }
+                            TextButton(onClick = { onPickOnMap(record) }) { Text("地图选点") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun MapFallbackScreen(
     markers: List<MapRecordPin>,
     title: String,
@@ -1754,6 +2122,86 @@ private fun List<MapRecordPin>.previousOf(pin: MapRecordPin): MapRecordPin? {
 }
 
 /**
+ * Device heading (azimuth in degrees east of north) from the rotation-vector sensor, with an
+ * accelerometer + magnetometer fallback. Registered/unregistered against the composition and
+ * paused on lifecycle stop, so no sensor keeps firing while the map is in the background.
+ */
+@Composable
+private fun rememberDeviceAzimuth(
+    context: Context,
+    lifecycleOwner: LifecycleOwner,
+): Float? {
+    val azimuth = remember { mutableStateOf<Float?>(null) }
+    DisposableEffect(context, lifecycleOwner) {
+        val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val delay = SensorManager.SENSOR_DELAY_UI
+        var hasRotation = false
+
+        val listener = object : SensorEventListener {
+            private var lastGravity: FloatArray? = null
+            private var lastGeomagnetic: FloatArray? = null
+
+            override fun onSensorChanged(event: SensorEvent) {
+                when (event.sensor.type) {
+                    Sensor.TYPE_ROTATION_VECTOR -> {
+                        val matrix = FloatArray(9)
+                        SensorManager.getRotationMatrixFromVector(matrix, event.values)
+                        hasRotation = true
+                        publishAzimuth(matrix)
+                    }
+
+                    Sensor.TYPE_ACCELEROMETER -> lastGravity = event.values.clone()
+                    Sensor.TYPE_MAGNETIC_FIELD -> lastGeomagnetic = event.values.clone()
+                }
+                if (!hasRotation) {
+                    val gravity = lastGravity ?: return
+                    val geomagnetic = lastGeomagnetic ?: return
+                    val matrix = FloatArray(9)
+                    if (SensorManager.getRotationMatrix(matrix, null, gravity, geomagnetic)) {
+                        publishAzimuth(matrix)
+                    }
+                }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+            private fun publishAzimuth(matrix: FloatArray) {
+                val orientation = FloatArray(3)
+                SensorManager.getOrientation(matrix, orientation)
+                azimuth.value = Math.toDegrees(orientation[0].toDouble()).toFloat()
+            }
+        }
+
+        fun registerAll() {
+            val manager = sensorManager ?: return
+            manager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+                ?.let { manager.registerListener(listener, it, delay) }
+            manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+                ?.let { manager.registerListener(listener, it, delay) }
+            manager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
+                ?.let { manager.registerListener(listener, it, delay) }
+        }
+        registerAll()
+
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP ->
+                    sensorManager?.let { runCatching { it.unregisterListener(listener) } }
+                Lifecycle.Event.ON_START -> registerAll()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            sensorManager?.let { runCatching { it.unregisterListener(listener) } }
+        }
+    }
+    return azimuth.value
+}
+
+/**
  * Cached, canvas-drawn markers: mini status dots (6dp, 8.5dp when selected, red ring for
  * blacklisted records) and stacked count badges for overlapped clusters.
  */
@@ -1791,7 +2239,55 @@ private object MapPinIcons {
         }
     }
 
+    /** 当前位置方向图标：蓝色圆点 + 朝向前方的指针，随航向旋转。 */
+    fun myLocationDescriptor(color: Color, density: Float): BitmapDescriptor {
+        val key = "mylocation-${color.toArgb()}-${densityKey(density)}"
+        return cache.getOrPut(key) {
+            BitmapDescriptorFactory.fromBitmap(createMyLocationBitmap(color, density))
+        }
+    }
+
     private fun densityKey(density: Float): Int = (density * 10).roundToInt()
+
+    private fun createMyLocationBitmap(color: Color, density: Float): Bitmap {
+        val dotDp = 7f
+        val borderDp = 1.5f
+        val pointerLenDp = 9f
+        val pointerHalfWidthDp = 4.5f
+        val paddingDp = 2f
+        val extentDp = dotDp + borderDp + pointerLenDp + paddingDp * 2
+        val size = (extentDp * 2f * density).roundToInt().coerceAtLeast(1)
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val center = size / 2f
+        val radius = dotDp * density
+
+        // 阴影
+        paint.color = 0x33000000
+        canvas.drawCircle(center, center + 1.2f * density, radius + borderDp * density, paint)
+
+        // 白边
+        paint.color = 0xFFFFFFFF.toInt()
+        canvas.drawCircle(center, center, radius + borderDp * density, paint)
+
+        // 蓝色圆点
+        paint.color = color.toArgb()
+        canvas.drawCircle(center, center, radius, paint)
+
+        // 朝向前方的指针（向上），组合 LOCATION_TYPE_LOCATION_ROTATE_NO_CENTER 后随航向旋转。
+        val pointerTip = center - radius - borderDp * density - pointerLenDp * density
+        val pointerBase = center - radius * 0.25f
+        val path = Path().apply {
+            moveTo(center, pointerTip)
+            lineTo(center - pointerHalfWidthDp * density, pointerBase)
+            lineTo(center + pointerHalfWidthDp * density, pointerBase)
+            close()
+        }
+        paint.color = color.toArgb()
+        canvas.drawPath(path, paint)
+        return bitmap
+    }
 
     private fun createPinBitmap(
         color: Color,

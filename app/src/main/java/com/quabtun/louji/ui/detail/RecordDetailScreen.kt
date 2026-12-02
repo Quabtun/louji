@@ -42,6 +42,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -107,6 +108,7 @@ fun RecordDetailScreen(
     onArchive: (Boolean) -> Unit,
     onOpenMedia: (Long, Int) -> Unit,
     onOpenMediaScreen: (Long) -> Unit = {},
+    onOpenOnMap: (Long) -> Unit = {},
     mediaProToolsEnabled: Boolean = true,
     showEmptyDetailFields: Boolean = true,
     batchAndArchiveEnabled: Boolean = true,
@@ -532,6 +534,15 @@ fun RecordDetailScreen(
                                 shape = RoundedCornerShape(12.dp),
                             ) { Text("恢复记录") }
                         } else {
+                            Button(
+                                onClick = { onOpenOnMap(item.record.id) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("detail_open_on_map"),
+                                shape = RoundedCornerShape(12.dp),
+                            ) { Text("在地图上查看") }
+                            Spacer(Modifier.height(10.dp))
                             OutlinedButton(
                                 onClick = { onEdit(item.record.id) },
                                 modifier = Modifier.fillMaxWidth().height(48.dp),

@@ -64,6 +64,8 @@ data class RecordEditUiState(
     val floorManuallyEdited: Boolean = false,
     /** True while the floor still comes from the room number's leading digit. */
     val floorAutoFilledFromRoom: Boolean = false,
+    /** True while location came from a silent auto-locate, not the rider typing an order address. */
+    val locationAutoFilled: Boolean = false,
     /** Set when a save would duplicate a non-deleted record; the UI decides how to proceed. */
     val duplicateConflict: DuplicateRecordHit? = null,
 )
@@ -283,6 +285,7 @@ class RecordEditViewModel(
         val location = value.take(60)
         val cleared = location.isBlank()
         state.copy(
+            locationAutoFilled = false,
             draft = state.draft.copy(
                 location = location,
                 latitude = if (cleared) null else state.draft.latitude,
@@ -295,7 +298,21 @@ class RecordEditViewModel(
     fun setLocationWithCoordinates(location: String, latitude: Double?, longitude: Double?) {
         _ui.update { state ->
             val next = state.draft.copy(location = location.take(60))
-            state.copy(draft = next.withCoordinates(latitude, longitude))
+            state.copy(
+                locationAutoFilled = false,
+                draft = next.withCoordinates(latitude, longitude),
+            )
+        }
+    }
+
+    /** Silent auto-locate on entry: fill location + coordinates but mark it as a placeholder. */
+    fun setAutoLocatedLocation(location: String, latitude: Double?, longitude: Double?) {
+        _ui.update { state ->
+            val next = state.draft.copy(location = location.take(60))
+            state.copy(
+                locationAutoFilled = true,
+                draft = next.withCoordinates(latitude, longitude),
+            )
         }
     }
 
@@ -533,6 +550,7 @@ class RecordEditViewModel(
     fun recognizeImage(
         uri: Uri,
         attach: Boolean = true,
+        onAiExtracted: ((AiExtractedRecord) -> Unit)? = null,
         onParsed: ((ParsedOrder) -> Unit)? = null,
     ) {
         viewModelScope.launch {
@@ -551,84 +569,106 @@ class RecordEditViewModel(
                 }
             }
 
+            // 只跑一次本地 OCR，文本复用于 AI 与本地规则回退，绝不再重跑第二遍。
             _ui.update { it.copy(aiAnalyzing = true) }
-            val aiOutcome = runCatching {
-                aiOrderAnalyzer.analyze(
-                    text = "",
-                    imageUri = uri,
-                    overrideTrustList = _ui.value.draft.trustList,
-                )
-            }.getOrElse { error ->
-                if (error is CancellationException) throw error
-                AiAnalyzeOutcome.Failed("AI 分析失败")
-            }
-            if (aiOutcome is AiAnalyzeOutcome.Success &&
-                aiOutcome.extracted.hasUsableFields()
-            ) {
-                val extracted = aiOutcome.extracted
-                _ui.update { state ->
-                    state.withAiExtraction(extracted, overwrite = false).copy(
-                        recognizing = false,
-                        aiAnalyzing = false,
-                        message = "AI 已识别并填入",
-                    )
-                }
-                return@launch
-            }
-            _ui.update { it.copy(aiAnalyzing = false) }
-
-            val result = runCatching { recognizer.analyze(uri) }
+            val ocr = runCatching { recognizer.analyze(uri) }
                 .getOrElse { error ->
                     if (error is CancellationException) throw error
                     com.quabtun.louji.data.OcrResult(
                         errorReason = error.message ?: "识别失败",
                     )
                 }
-            if (result.rawText.isBlank()) {
+
+            if (ocr.rawText.isNotBlank()) {
+                val aiOutcome = runCatching {
+                    aiOrderAnalyzer.analyze(
+                        text = "",
+                        imageUri = null,
+                        preExtractedOcrText = ocr.rawText,
+                        overrideTrustList = _ui.value.draft.trustList,
+                    )
+                }.getOrElse { error ->
+                    if (error is CancellationException) throw error
+                    AiAnalyzeOutcome.Failed("AI 分析失败")
+                }
+                if (aiOutcome is AiAnalyzeOutcome.Success &&
+                    aiOutcome.extracted.hasUsableFields()
+                ) {
+                    val extracted = aiOutcome.extracted
+                    _ui.update {
+                        it.copy(
+                            recognizing = false,
+                            aiAnalyzing = false,
+                            ocrLines = ocr.visualLines,
+                        )
+                    }
+                    if (onAiExtracted != null) {
+                        onAiExtracted(extracted)
+                    } else {
+                        _ui.update { state ->
+                            state.withAiExtraction(extracted, overwrite = false).copy(
+                                recognizing = false,
+                                aiAnalyzing = false,
+                                ocrLines = ocr.visualLines,
+                                message = "AI 已识别并填入",
+                            )
+                        }
+                    }
+                    return@launch
+                }
+                _ui.update { it.copy(aiAnalyzing = false) }
+
+                // AI 失败/未配置：复用刚才那次 OCR 文本走本地解析，不再重跑 OCR。
+                val parsed = ClipboardOrderParser.parse(ocr.rawText)
+                if (parsed.isEmpty) {
+                    val reason = (aiOutcome as? AiAnalyzeOutcome.Failed)?.reason
+                    _ui.update {
+                        it.copy(
+                            recognizing = false,
+                            ocrLines = ocr.visualLines,
+                            message = when {
+                                reason != null ->
+                                    "AI 识别失败（$reason），已展示 OCR 原文可手动点选"
+                                else -> "没识别到订单字段，可从下方 OCR 原文拾取" +
+                                    (importFailure?.let { "（$it）" } ?: "")
+                            },
+                        )
+                    }
+                    return@launch
+                }
+                if (onParsed != null) {
+                    _ui.update {
+                        it.copy(
+                            recognizing = false,
+                            recognizedFields = parsed.labels(),
+                            ocrLines = ocr.visualLines,
+                            message = "已识别 ${parsed.labels().size} 项，确认后填入",
+                        )
+                    }
+                    onParsed(parsed)
+                    return@launch
+                }
+                applyParsedDraft(parsed, overwrite = false)
                 _ui.update {
                     it.copy(
                         recognizing = false,
-                        ocrLines = result.visualLines,
-                        message = listOfNotNull(result.errorReason, importFailure)
-                            .firstOrNull()
-                            ?.let { reason -> "识别未完成：$reason" }
-                            ?: "没识别到文字，可手动填写",
+                        recognizedFields = parsed.labels(),
+                        ocrLines = ocr.visualLines,
+                        message = "已识别并填入：" + parsed.labels().joinToString("、"),
                     )
                 }
                 return@launch
             }
 
-            val parsed = ClipboardOrderParser.parse(result.rawText)
-            if (parsed.isEmpty) {
-                _ui.update {
-                    it.copy(
-                        recognizing = false,
-                        ocrLines = result.visualLines,
-                        message = "没识别到订单字段，可从下方 OCR 原文拾取" +
-                            (importFailure?.let { "（$it）" } ?: ""),
-                    )
-                }
-                return@launch
-            }
-            if (onParsed != null) {
-                _ui.update {
-                    it.copy(
-                        recognizing = false,
-                        recognizedFields = parsed.labels(),
-                        ocrLines = result.visualLines,
-                        message = "已识别 ${parsed.labels().size} 项，确认后填入",
-                    )
-                }
-                onParsed(parsed)
-                return@launch
-            }
-            applyParsedDraft(parsed, overwrite = false)
             _ui.update {
                 it.copy(
                     recognizing = false,
-                    recognizedFields = parsed.labels(),
-                    ocrLines = result.visualLines,
-                    message = "已识别并填入：" + parsed.labels().joinToString("、"),
+                    aiAnalyzing = false,
+                    ocrLines = ocr.visualLines,
+                    message = listOfNotNull(ocr.errorReason, importFailure)
+                        .firstOrNull()
+                        ?.let { reason -> "识别未完成：$reason" }
+                        ?: "没识别到文字，可手动填写",
                 )
             }
         }
@@ -818,24 +858,32 @@ class RecordEditViewModel(
     }
 
     /**
-     * Single write path for AI output. String fields follow the overwrite flag; explicit model
-     * enum decisions are applied because an unset TriState carries no rider intent.
+     * Single write path for AI output. String fields follow the overwrite flag (except the
+     * auto-locate placeholder location, which is always replaceable); enum decisions only land
+     * when the model made a definite YES/NO call so UNKNOWN never erases the form default.
      */
     private fun RecordEditUiState.withAiExtraction(
         extracted: AiExtractedRecord,
         overwrite: Boolean,
     ): RecordEditUiState {
-        val merged = draft.mergedWith(extracted, onlyBlank = !overwrite)
+        val aiLocation = extracted.location?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
+        val merged = draft.mergedWith(
+            ai = extracted,
+            onlyBlank = !overwrite,
+            locationAutoFilled = locationAutoFilled,
+        )
         val decision = FloorAutoFill.fromParsed(
             current = floorDecision(),
             parsedFloor = extracted.floor,
             parsedRoomNo = extracted.roomNo,
             overwrite = overwrite,
         )
+        val autoFilledReplaced = locationAutoFilled && aiLocation != null
         return copy(
             draft = merged.copy(floor = decision.floor),
             floorManuallyEdited = decision.manuallyEdited,
             floorAutoFilledFromRoom = decision.autoFilledFromRoom,
+            locationAutoFilled = if (autoFilledReplaced) false else locationAutoFilled,
             recognizedFields = extracted.labels(),
             aiAnalyzing = false,
         )
@@ -926,46 +974,51 @@ private fun RecordDraft.mergedWith(
 private fun RecordDraft.mergedWith(
     ai: AiExtractedRecord,
     onlyBlank: Boolean = true,
+    locationAutoFilled: Boolean = false,
 ): RecordDraft {
-    fun pick(current: String, incoming: String?): String =
-        if (!onlyBlank || current.isBlank()) incoming ?: current else current
+    fun pick(current: String, incoming: String?, force: Boolean = false): String =
+        if (force || !onlyBlank || current.isBlank()) incoming ?: current else current
     val tail = ai.phoneTail?.filter(Char::isDigit)?.takeLast(4)?.takeIf { it.length == 4 }
+    val aiLocation = ai.location?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
+    val replacedAutoLocation = locationAutoFilled && aiLocation != null
     return copy(
-        location = pick(
-            location,
-            ai.location?.trim()?.take(60)?.takeIf { it.isNotEmpty() },
-        ),
-        roomNo = pick(
-            roomNo,
-            ai.roomNo?.trim()?.take(24)?.takeIf { it.isNotEmpty() },
-        ),
-        floor = pick(
-            floor,
-            ai.floor?.trim()?.take(12)?.takeIf { it.isNotEmpty() },
-        ),
+        location = pick(location, aiLocation, force = locationAutoFilled),
+        latitude = if (replacedAutoLocation) null else latitude,
+        longitude = if (replacedAutoLocation) null else longitude,
+        roomNo = pick(roomNo, ai.roomNo?.trim()?.take(24)?.takeIf { it.isNotEmpty() }),
+        floor = pick(floor, ai.floor?.trim()?.take(12)?.takeIf { it.isNotEmpty() }),
         phoneTail = pick(phoneTail, tail),
-        gender = if (!onlyBlank || gender == Gender.UNKNOWN) {
-            ai.gender ?: gender
-        } else {
-            gender
+        gender = when {
+            (ai.gender == Gender.MALE || ai.gender == Gender.FEMALE) &&
+                (!onlyBlank || gender == Gender.UNKNOWN) -> ai.gender
+            else -> gender
         },
-        noStairs = ai.noStairs ?: noStairs,
-        doorIntact = ai.doorIntact ?: doorIntact,
-        canOpenFromAbove = ai.canOpenFromAbove ?: canOpenFromAbove,
-        willComeDown = ai.willComeDown ?: willComeDown,
+        noStairs = when (ai.noStairs) {
+            TriState.YES, TriState.NO -> ai.noStairs
+            else -> noStairs
+        },
+        doorIntact = when {
+            (ai.doorIntact == TriState.YES || ai.doorIntact == TriState.NO) &&
+                (!onlyBlank || doorIntact == TriState.UNKNOWN) -> ai.doorIntact
+            else -> doorIntact
+        },
+        canOpenFromAbove = when {
+            (ai.canOpenFromAbove == TriState.YES || ai.canOpenFromAbove == TriState.NO) &&
+                (!onlyBlank || canOpenFromAbove == TriState.UNKNOWN) -> ai.canOpenFromAbove
+            else -> canOpenFromAbove
+        },
+        willComeDown = when {
+            (ai.willComeDown == TriState.YES || ai.willComeDown == TriState.NO) &&
+                (!onlyBlank || willComeDown == TriState.UNKNOWN) -> ai.willComeDown
+            else -> willComeDown
+        },
         trustList = ai.trustList ?: trustList,
-        climbNote = pick(
-            climbNote,
-            ai.climbNote?.trim()?.take(300)?.takeIf { it.isNotEmpty() },
-        ),
-        remark = pick(
-            remark,
-            ai.remark?.trim()?.take(300)?.takeIf { it.isNotEmpty() },
-        ),
+        climbNote = pick(climbNote, ai.climbNote?.trim()?.take(300)?.takeIf { it.isNotEmpty() }),
+        remark = pick(remark, ai.remark?.trim()?.take(300)?.takeIf { it.isNotEmpty() }),
     )
 }
 
-private fun AiExtractedRecord.labels(): List<String> = buildList {
+internal fun AiExtractedRecord.labels(): List<String> = buildList {
     if (!location.isNullOrBlank()) add("位置")
     if (!roomNo.isNullOrBlank()) add("房号")
     if (!floor.isNullOrBlank()) add("楼层")

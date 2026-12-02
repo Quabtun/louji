@@ -40,6 +40,12 @@ private const val FILTER_WHERE = """
     AND deletedAt = 0
 """
 
+/** A minimal coordinate projection for same-location inheritance. */
+data class CoordinateRow(
+    val latitude: Double,
+    val longitude: Double,
+)
+
 @Dao
 interface RecordDao {
     @Transaction
@@ -135,6 +141,26 @@ interface RecordDao {
         """,
     )
     fun observeRecordsWithCoordinates(): Flow<List<RecordWithAttachments>>
+
+    /** Every active record regardless of coordinate, so the map can split located vs unlocated. */
+    @Transaction
+    @Query("SELECT * FROM records WHERE deletedAt = 0 AND archived = 0 ORDER BY updatedAt DESC, id DESC")
+    fun observeActiveRecords(): Flow<List<RecordWithAttachments>>
+
+    /** Newest valid coordinate for a same-location record, used to auto-fill missing coordinates. */
+    @Query(
+        """
+        SELECT latitude, longitude FROM records
+        WHERE deletedAt = 0 AND location = :location
+          AND latitude IS NOT NULL AND longitude IS NOT NULL
+        ORDER BY updatedAt DESC
+        LIMIT 1
+        """,
+    )
+    suspend fun findLatestCoordinatesForLocation(location: String): CoordinateRow?
+
+    @Query("UPDATE records SET latitude = :latitude, longitude = :longitude, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateCoordinates(id: Long, latitude: Double, longitude: Double, updatedAt: Long)
 
     @Transaction
     @Query("SELECT * FROM records WHERE id = :id")

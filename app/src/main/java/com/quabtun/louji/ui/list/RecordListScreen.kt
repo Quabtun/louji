@@ -174,6 +174,7 @@ fun RecordListScreen(
     viewModel: RecordListViewModel,
     onCreate: (TrustList) -> Unit,
     onOpenDetail: (Long) -> Unit,
+    onOpenOnMap: (Long) -> Unit = {},
     openTrashTick: Int = 0,
     focusSearchTick: Int = 0,
     onOpenTrashConsumed: () -> Unit = {},
@@ -560,6 +561,7 @@ fun RecordListScreen(
                                         swipingEnabled = swipeEnabled,
                                         showTrashActions = showTrash,
                                         onOpen = { onOpenDetail(item.record.id) },
+                                        onOpenOnMap = { onOpenOnMap(item.record.id) },
                                         onOpenThumbnail = { zoomedImage = it },
                                         onTrash = { viewModel.trashOne(item.record.id) },
                                         onRestore = {
@@ -605,6 +607,7 @@ fun RecordListScreen(
                                     swipingEnabled = swipeEnabled,
                                     showTrashActions = showTrash,
                                     onOpen = { onOpenDetail(item.record.id) },
+                                    onOpenOnMap = { onOpenOnMap(item.record.id) },
                                     onOpenThumbnail = { zoomedImage = it },
                                     onTrash = { viewModel.trashOne(item.record.id) },
                                     onRestore = {
@@ -1121,6 +1124,7 @@ private fun SwipeableRecordCard(
     swipingEnabled: Boolean,
     showTrashActions: Boolean,
     onOpen: () -> Unit,
+    onOpenOnMap: (() -> Unit)? = null,
     onOpenThumbnail: (String) -> Unit,
     onTrash: () -> Unit,
     onRestore: () -> Unit,
@@ -1132,6 +1136,7 @@ private fun SwipeableRecordCard(
             item = item,
             showTrashActions = showTrashActions,
             onOpen = onOpen,
+            onOpenOnMap = onOpenOnMap,
             onOpenThumbnail = onOpenThumbnail,
             onRestore = onRestore,
             onPurge = onPurge,
@@ -1244,6 +1249,7 @@ private fun SwipeableRecordCard(
                     onOpen = {
                         if (isSwipeOpen) onSwipeOpenChange(false) else onOpen()
                     },
+                    onOpenOnMap = onOpenOnMap,
                     onOpenThumbnail = { path ->
                         if (isSwipeOpen) onSwipeOpenChange(false) else onOpenThumbnail(path)
                     },
@@ -1260,6 +1266,7 @@ private fun RecordCard(
     item: RecordWithAttachments,
     showTrashActions: Boolean,
     onOpen: () -> Unit,
+    onOpenOnMap: (() -> Unit)? = null,
     onOpenThumbnail: (String) -> Unit,
     onRestore: () -> Unit,
     onPurge: () -> Unit,
@@ -1392,6 +1399,24 @@ private fun RecordCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (onOpenOnMap != null) {
+                    TextButton(
+                        onClick = onOpenOnMap,
+                        modifier = Modifier
+                            .heightIn(min = 28.dp)
+                            .testTag("map_record_${record.id}"),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_pin),
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("地图")
+                    }
+                }
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = null,

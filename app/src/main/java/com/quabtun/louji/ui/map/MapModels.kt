@@ -81,6 +81,26 @@ enum class MapTrustFilter(val label: String) {
     BLACKLIST("黑名单"),
 }
 
+/** 2D/3D 视角：俯仰角 0° ↔ 45°，由手势 / 右侧按钮双向同步。 */
+enum class MapPerspective(val label: String, val tilt: Float) {
+    VIEW_2D("2D", 0f),
+    VIEW_3D("3D", 45f),
+    ;
+
+    fun toggled(): MapPerspective = if (this == VIEW_2D) VIEW_3D else VIEW_2D
+}
+
+/** A lightweight view of an active record that has no usable coordinate yet. */
+data class MapUnlocatedRecord(
+    val recordId: Long,
+    val location: String,
+    val floor: String,
+    val roomNo: String,
+    val noStairs: TriState,
+    val trustList: TrustList,
+    val updatedAt: Long,
+)
+
 data class MapUiState(
     val allMarkers: List<MapRecordPin> = emptyList(),
     val filteredMarkers: List<MapRecordPin> = emptyList(),
@@ -98,6 +118,10 @@ data class MapUiState(
     val locating: Boolean = false,
     val trafficEnabled: Boolean = false,
     val message: String? = null,
+    val unlocatedRecords: List<MapUnlocatedRecord> = emptyList(),
+    val resolvingUnlocated: Boolean = false,
+    val bindingRecord: MapUnlocatedRecord? = null,
+    val perspective: MapPerspective = MapPerspective.VIEW_2D,
 ) {
     /** Resolved from the current cluster list so it never goes stale after a filter change. */
     val expandedCluster: MapPinCluster?
