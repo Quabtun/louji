@@ -206,7 +206,7 @@ fun UpdateSheet(
 
                 is UpdateUiState.Ready -> {
                     Text(
-                        text = "下载完成。安装前系统会要求允许楼记安装应用。",
+                        text = "下载完成。安装前系统会要求允许用户记录表安装应用。",
                         style = MaterialTheme.typography.bodySmall,
                         color = LocalLouJiStatusColors.current.onNoStairContainer,
                     )
@@ -230,7 +230,7 @@ fun UpdateSheet(
 
                 is UpdateUiState.NeedsPermission -> {
                     Text(
-                        text = "需要先允许「楼记」安装未知应用。打开系统设置后返回这里再点安装。",
+                        text = "需要先允许「用户记录表」安装未知应用。打开系统设置后返回这里再点安装。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

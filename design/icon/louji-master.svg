@@ -1,16 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="louji-title">
-  <title id="louji-title">楼记：琥珀阶梯尽头的通透门洞</title>
-  <!-- 深墨石板圆角底 -->
-  <rect width="1024" height="1024" rx="224" fill="#141923"/>
-  <g fill="#FFB800">
-    <!-- 三级踏步：踢面各 60，台体高度 60 / 120 / 180（1:2:3）；向右叠压 20 消除接缝 -->
-    <rect x="276" y="682" width="140" height="60" rx="10"/>
-    <rect x="396" y="622" width="140" height="120" rx="10"/>
-    <rect x="516" y="562" width="232" height="180" rx="12"/>
-    <!-- 门楼：立在台面（562）之上，框厚 42，门楣 40 -->
-    <rect x="516" y="282" width="232" height="305" rx="16"/>
-  </g>
-  <!-- 通透门洞：148 × 240 黄金矩形（1:1.62），拱顶朝上 -->
-  <path fill="#FFFFFF" d="M558,562 V396 A74,74 0 0 1 706,396 V562 Z"/>
-  <!-- 全部图形最大半径 329.5 < 337.9（66% 安全圆） -->
+  <title id="louji-title">用户记录表：清爽白底黑白名单记录表</title>
+  <rect width="1024" height="1024" rx="224" fill="#F8FAFC"/>
+  <!-- 深墨表单主体；四角 (292/732, 268/756) 距中心 328.5 < 337.9 -->
+  <rect x="292" y="268" width="440" height="488" rx="68" fill="#141923"/>
+  <!-- 顶部装订横条；四角距中心 290.3 < 337.9 -->
+  <rect x="422" y="236" width="180" height="52" rx="26" fill="#334155"/>
+  <!-- 白名单 / 黑名单 / 位置三行语义条目 -->
+  <circle cx="378" cy="396" r="34" fill="#059669"/>
+  <rect x="442" y="376" width="224" height="40" rx="20" fill="#FFFFFF"/>
+  <circle cx="378" cy="512" r="34" fill="#DC2626"/>
+  <rect x="442" y="492" width="184" height="40" rx="20" fill="#CBD5E1"/>
+  <circle cx="378" cy="628" r="34" fill="#2563EB"/>
+  <rect x="442" y="608" width="144" height="40" rx="20" fill="#94A3B8"/>
 </svg>

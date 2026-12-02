@@ -47,7 +47,12 @@ class AccessibilitySemanticsTest {
 
         compose.onNodeWithContentDescription("记一单").assertExists()
         compose.onNodeWithTag("tab_me").assertExists()
-        compose.onNodeWithContentDescription("搜索位置、订单号、尾号、房号").assertExists()
+        compose.onNodeWithTag("toggle_search").assertExists()
+        compose.onNodeWithTag("toggle_search").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithTag("search_field").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription("搜索位置、尾号、房号、备注").assertExists()
         // Status is spoken as text, not color alone.
         compose.onNodeWithText("要爬").assertExists()
         // Filter chips announce their selected state via Material FilterChip semantics.
@@ -61,13 +66,8 @@ class AccessibilitySemanticsTest {
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText("导出备份").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("应用锁").assertExists()
+        compose.onNodeWithTag("settings_open_trash").assertExists()
         compose.onNodeWithText("导出备份").assertExists()
-        // 低频工具现在收在折叠组里，展开后才有「合并重复记录」。
-        compose.onNodeWithTag("advanced_tools_toggle").performScrollTo().performClick()
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("合并重复记录").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithText("合并重复记录").assertExists()
+        compose.onNodeWithTag("settings_ai_config").performScrollTo().assertExists()
     }
 }

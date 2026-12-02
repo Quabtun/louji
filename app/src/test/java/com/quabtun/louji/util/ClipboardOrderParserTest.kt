@@ -119,7 +119,7 @@ class ClipboardOrderParserTest {
     fun splitsCompoundAddressIntoBuildingFloorRoom() {
         val a = ClipboardOrderParser.parse("阳光花园三期12栋2单元1804室")
         assertEquals("阳光花园三期12栋2单元", a.location)
-        assertEquals("18", a.floor)
+        assertEquals("1", a.floor)
         assertEquals("1804", a.roomNo)
 
         val b = ClipboardOrderParser.parse("锦绣公寓B座7楼702")
@@ -137,7 +137,7 @@ class ClipboardOrderParserTest {
     fun splitsRoomImmediatelyAfterBuildingMarkerWithoutSeparator() {
         val a = ClipboardOrderParser.parse("阳光花园3栋1804")
         assertEquals("阳光花园3栋", a.location)
-        assertEquals("18", a.floor)
+        assertEquals("1", a.floor)
         assertEquals("1804", a.roomNo)
 
         val b = ClipboardOrderParser.parse("锦绣公寓B座702")
@@ -149,6 +149,26 @@ class ClipboardOrderParserTest {
         assertEquals("阳光花园3号楼2单元", c.location)
         assertEquals("5", c.floor)
         assertEquals("501", c.roomNo)
+    }
+
+    @Test
+    fun deriveFloorFromRoomUsesTheLeadingDigit() {
+        assertEquals("3", ClipboardOrderParser.deriveFloorFromRoom("302"))
+        assertEquals("1", ClipboardOrderParser.deriveFloorFromRoom("1804"))
+        assertEquals("5", ClipboardOrderParser.deriveFloorFromRoom("A502"))
+        assertEquals("2", ClipboardOrderParser.deriveFloorFromRoom("2-301"))
+        assertNull(ClipboardOrderParser.deriveFloorFromRoom("无数字"))
+        assertNull(ClipboardOrderParser.deriveFloorFromRoom(""))
+        assertNull(ClipboardOrderParser.deriveFloorFromRoom(null))
+    }
+
+    @Test
+    fun labelsOnlyExposeFieldsTheSimplifiedFormShows() {
+        val labels = ClipboardOrderParser.parse(
+            "订单号：D5566\n收货地址：江景苑 2 栋\n房号：2103\n分机号：902\n王女士 尾号 2145 放门口",
+        ).labels()
+
+        assertEquals(listOf("位置", "尾号", "楼层", "房号", "性别"), labels)
     }
 
     @Test
@@ -211,7 +231,7 @@ class ClipboardOrderParserTest {
 
         assertEquals("江景苑2栋", parsed.location)
         assertEquals("2103", parsed.roomNo)
-        assertEquals("21", parsed.floor)
+        assertEquals("2", parsed.floor)
     }
 
     @Test

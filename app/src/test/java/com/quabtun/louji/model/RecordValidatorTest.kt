@@ -55,8 +55,9 @@ class RecordValidatorTest {
     }
 
     @Test
-    fun draftDoesNotCountAsContentWhenOnlyUnknownDefaults() {
+    fun draftDoesNotCountAsContentWhenOnlyDefaultValues() {
         assertFalse(RecordDraft().hasMeaningfulContent())
+        assertFalse(RecordDraft(noStairs = TriState.NO).hasMeaningfulContent())
         assertTrue(RecordDraft(location = "A").hasMeaningfulContent())
         assertTrue(RecordDraft(noStairs = TriState.YES).hasMeaningfulContent())
         assertTrue(RecordDraft(remark = "门禁在左手边").hasMeaningfulContent())

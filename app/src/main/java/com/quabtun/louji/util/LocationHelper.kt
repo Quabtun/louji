@@ -14,9 +14,14 @@ import android.os.CancellationSignal
 import android.os.Looper
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
+import com.amap.api.location.AMapLocation
+import com.amap.api.location.AMapLocationClient
+import com.amap.api.location.AMapLocationClientOption
+import com.quabtun.louji.BuildConfig
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -24,10 +29,18 @@ import kotlin.coroutines.resume
 
 object LocationHelper {
     sealed interface Result {
-        data class Success(val place: String) : Result
+        data class Success(
+            val place: String,
+            val latitude: Double,
+            val longitude: Double,
+        ) : Result
 
         /** Coordinates are known but the device has no usable geocoder (common without GMS). */
-        data class CoordinatesOnly(val label: String) : Result
+        data class CoordinatesOnly(
+            val label: String,
+            val latitude: Double,
+            val longitude: Double,
+        ) : Result
 
         data object PermissionMissing : Result
         data object LocationDisabled : Result
@@ -50,8 +63,16 @@ object LocationHelper {
 
     private suspend fun currentPlaceInternal(context: Context): Result {
         if (!hasPermission(context)) return Result.PermissionMissing
+
+        // AMap first: it resolves POI/AOI names (e.g. "阳光花园 3 栋") that the platform
+        // geocoder often cannot, especially on devices without Google services.
+        val amapFix = amapCurrentPlace(context)
+        amapFix?.place?.let { place ->
+            return Result.Success(place, amapFix.latitude, amapFix.longitude)
+        }
+
         val manager = context.getSystemService(LocationManager::class.java)
-            ?: return Result.Failed("设备没有定位服务")
+            ?: return amapFix?.toCoordinatesOnly() ?: Result.Failed("设备没有定位服务")
 
         val fine = hasFinePermission(context)
         val allowedProviders = buildList {
@@ -65,7 +86,9 @@ object LocationHelper {
                 add(LocationManager.PASSIVE_PROVIDER)
             }
         }
-        if (allowedProviders.isEmpty()) return Result.LocationDisabled
+        if (allowedProviders.isEmpty()) {
+            return amapFix?.toCoordinatesOnly() ?: Result.LocationDisabled
+        }
 
         val recentLastKnown = lastKnownLocation(manager, allowedProviders)
             ?.takeIf { System.currentTimeMillis() - it.time <= RECENT_LAST_KNOWN_MS }
@@ -95,14 +118,100 @@ object LocationHelper {
                 ?.takeIf { System.currentTimeMillis() - it.time <= FALLBACK_LAST_KNOWN_MS }
         }
         if (location == null) {
-            return if (activeProviders.isEmpty()) {
-                Result.LocationDisabled
-            } else {
-                Result.Timeout
+            return when {
+                amapFix != null -> amapFix.toCoordinatesOnly()
+                activeProviders.isEmpty() -> Result.LocationDisabled
+                else -> Result.Timeout
             }
         }
         return resolvePlace(context, location)
     }
+
+    private data class AmapFix(
+        val place: String?,
+        val latitude: Double,
+        val longitude: Double,
+    ) {
+        fun toCoordinatesOnly(): Result = Result.CoordinatesOnly(
+            label = coordinateLabel(latitude, longitude),
+            latitude = latitude,
+            longitude = longitude,
+        )
+    }
+
+    /**
+     * One AMap fix with address. AMap's listener needs a looper thread, so the client lives on
+     * the main dispatcher; the surrounding caller is on IO and resumes when the fix arrives.
+     */
+    private suspend fun amapCurrentPlace(context: Context): AmapFix? {
+        if (!BuildConfig.HAS_AMAP_KEY) return null
+        var client: AMapLocationClient? = null
+        return try {
+            withContext(Dispatchers.Main) {
+                withTimeoutOrNull(AMAP_TIMEOUT_MS) {
+                    suspendCancellableCoroutine { continuation ->
+                        runCatching {
+                            AMapLocationClient.updatePrivacyShow(context, true, true)
+                            AMapLocationClient.updatePrivacyAgree(context, true)
+                            val locationClient = AMapLocationClient(context)
+                            client = locationClient
+                            val option = AMapLocationClientOption().apply {
+                                setLocationMode(
+                                    AMapLocationClientOption.AMapLocationMode.Hight_Accuracy,
+                                )
+                                setOnceLocation(true)
+                                setOnceLocationLatest(true)
+                                setNeedAddress(true)
+                                setHttpTimeOut(AMAP_TIMEOUT_MS)
+                            }
+                            locationClient.setLocationOption(option)
+                            locationClient.setLocationListener { location ->
+                                val fix = if (location != null && location.errorCode == 0) {
+                                    AmapFix(
+                                        place = amapPlaceName(location),
+                                        latitude = location.latitude,
+                                        longitude = location.longitude,
+                                    )
+                                } else {
+                                    null
+                                }
+                                if (continuation.isActive) continuation.resume(fix)
+                            }
+                            locationClient.startLocation()
+                        }.onFailure {
+                            if (continuation.isActive) continuation.resume(null)
+                        }
+                    }
+                }
+            }
+        } finally {
+            // Destroy off the cancelled/IO caller, but always on the client's main looper.
+            val created = client
+            if (created != null) {
+                withContext(NonCancellable + Dispatchers.Main) {
+                    runCatching {
+                        created.stopLocation()
+                        created.onDestroy()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun amapPlaceName(location: AMapLocation): String? = sequenceOf(
+        location.poiName,
+        location.aoiName,
+        listOfNotNull(location.district, location.street, location.streetNum)
+            .joinToString(""),
+        location.address,
+    )
+        .mapNotNull { it?.trim() }
+        .filter { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+        .map { it.take(60) }
+        .firstOrNull()
+
+    private fun coordinateLabel(latitude: Double, longitude: Double): String =
+        String.format(Locale.US, "%.5f, %.5f", latitude, longitude)
 
     private fun hasFinePermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
@@ -199,19 +308,17 @@ object LocationHelper {
                 .joinToString("")
                 .takeIf { it.isNotBlank() }
         }
-        if (name != null) return Result.Success(name.take(60))
+        if (name != null) {
+            return Result.Success(name.take(60), location.latitude, location.longitude)
+        }
         // Never put raw coordinates into the building-name field: it would pollute the library.
-        val label = String.format(
-            Locale.US,
-            "%.5f, %.5f",
-            location.latitude,
-            location.longitude,
-        )
-        return Result.CoordinatesOnly(label)
+        val label = coordinateLabel(location.latitude, location.longitude)
+        return Result.CoordinatesOnly(label, location.latitude, location.longitude)
     }
 
     private const val RECENT_LAST_KNOWN_MS = 2 * 60 * 1000L
     private const val FALLBACK_LAST_KNOWN_MS = 10 * 60 * 1000L
     private const val NETWORK_TIMEOUT_MS = 6_000L
     private const val GPS_TIMEOUT_MS = 8_000L
+    private const val AMAP_TIMEOUT_MS = 8_000L
 }

@@ -10,7 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [RecordEntity::class, AttachmentEntity::class, BuildingProfileEntity::class],
-    version = 6,
+    version = 8,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -129,6 +129,23 @@ abstract class LouJiDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE records ADD COLUMN latitude REAL DEFAULT NULL")
+                db.execSQL("ALTER TABLE records ADD COLUMN longitude REAL DEFAULT NULL")
+            }
+        }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE records ADD COLUMN trustList TEXT NOT NULL DEFAULT 'WHITELIST'",
+                )
+                // Old "雷区" marks become the black list; everything else stays whitelisted.
+                db.execSQL("UPDATE records SET trustList = 'BLACKLIST' WHERE isWarning = 1")
+            }
+        }
+
         fun build(context: Context): LouJiDatabase =
             Room.databaseBuilder(context, LouJiDatabase::class.java, "louji.db")
                 .addMigrations(
@@ -137,6 +154,8 @@ abstract class LouJiDatabase : RoomDatabase() {
                     MIGRATION_3_4,
                     MIGRATION_4_5,
                     MIGRATION_5_6,
+                    MIGRATION_6_7,
+                    MIGRATION_7_8,
                 )
                 .build()
     }

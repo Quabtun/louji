@@ -1,6 +1,7 @@
 package com.quabtun.louji.data
 
 import android.net.Uri
+import com.quabtun.louji.data.ai.AiExtractedRecord
 import com.quabtun.louji.model.AttachmentCategory
 import com.quabtun.louji.model.DeliveryMethod
 import com.quabtun.louji.model.ElevatorType
@@ -8,7 +9,9 @@ import com.quabtun.louji.model.Gender
 import com.quabtun.louji.model.MediaDraft
 import com.quabtun.louji.model.OrderInference
 import com.quabtun.louji.model.RecordDraft
+import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
+import com.quabtun.louji.util.ClipboardOrderParser
 import com.quabtun.louji.util.ParsedOrder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -27,6 +30,8 @@ class OrderAutoSaver(
         val recordId: Long,
         val draft: RecordDraft,
         val sourceLabel: String,
+        /** True when an identical location/room already existed and no row was written. */
+        val skippedDuplicate: Boolean = false,
     ) {
         /** "阳光花园 3 栋 · 18-1804" — used by the success feedback. */
         fun label(): String = buildString {
@@ -44,59 +49,81 @@ class OrderAutoSaver(
         sourceLabel: String,
         rawText: String? = null,
         preImportedMedia: MediaDraft? = null,
+        trustList: TrustList = TrustList.WHITELIST,
+        aiExtracted: AiExtractedRecord? = null,
     ): Saved = withContext(Dispatchers.IO) {
-        val location = resolveLocation(parsed, rawText)
-        val unresolved = location == UNKNOWN_LOCATION
-        val building = if (unresolved) {
+        val location = aiExtracted?.location?.trim()?.takeIf { it.isNotEmpty() }
+            ?: resolveLocation(parsed, rawText)
+        val roomNo = aiExtracted?.roomNo?.trim()?.takeIf { it.isNotEmpty() }
+            ?: parsed.roomNo.orEmpty().trim()
+        val floor = aiExtracted?.floor?.trim()?.takeIf { it.isNotEmpty() }
+            ?: parsed.floor.orEmpty().trim().ifBlank {
+                ClipboardOrderParser.deriveFloorFromRoom(roomNo).orEmpty()
+            }
+        // 楼栋档案继承：同址订单自动带出门禁/电梯/门状态（AI 字段优先）。
+        val building = if (location.isBlank() || location == UNKNOWN_LOCATION) {
             null
         } else {
             repository.findBuildingMatch(location)
         }
-        val warningAtBuilding = if (unresolved) {
-            false
-        } else {
-            runCatching {
-                repository.recordsAtLocation(location).any { item ->
-                    item.record.isWarning && item.record.deletedAt == 0L && !item.record.archived
-                }
-            }.getOrDefault(false)
-        }
+        val noStairs = aiExtracted?.noStairs ?: OrderInference.inferNoStairs(
+            deliveryMethod = parsed.deliveryMethod,
+            elevatorType = building?.elevatorType,
+            floor = floor,
+            rawText = rawText,
+        )
         val draft = RecordDraft(
             location = location,
             orderNo = parsed.orderNo.orEmpty().trim(),
-            gender = parsed.gender ?: Gender.UNKNOWN,
-            phoneTail = parsed.phoneTail.orEmpty().trim(),
-            floor = parsed.floor.orEmpty().trim(),
-            roomNo = parsed.roomNo.orEmpty().trim(),
-            doorIntact = building?.doorIntact ?: TriState.UNKNOWN,
-            canOpenFromAbove = building?.canOpenFromAbove ?: TriState.UNKNOWN,
-            noStairs = OrderInference.inferNoStairs(
-                deliveryMethod = parsed.deliveryMethod,
-                elevatorType = building?.elevatorType,
-                floor = parsed.floor,
-                rawText = rawText,
-                warningAtBuilding = warningAtBuilding,
-            ),
-            willComeDown = if (parsed.deliveryMethod == DeliveryMethod.COME_DOWN) {
+            gender = aiExtracted?.gender ?: parsed.gender ?: Gender.UNKNOWN,
+            phoneTail = aiExtracted?.phoneTail?.takeIf { it.isNotBlank() }
+                ?: parsed.phoneTail.orEmpty().trim(),
+            floor = floor,
+            roomNo = roomNo,
+            doorIntact = aiExtracted?.doorIntact ?: building?.doorIntact ?: TriState.UNKNOWN,
+            canOpenFromAbove = aiExtracted?.canOpenFromAbove
+                ?: building?.canOpenFromAbove
+                ?: TriState.UNKNOWN,
+            noStairs = noStairs,
+            willComeDown = aiExtracted?.willComeDown ?: if (
+                parsed.deliveryMethod == DeliveryMethod.COME_DOWN
+            ) {
                 TriState.YES
             } else {
                 TriState.UNKNOWN
             },
-            remark = parsed.remarkHint.orEmpty().trim().ifBlank {
-                // Surface the building's fixed access hints when the order text has none.
-                building?.let { profile ->
-                    buildList {
-                        if (profile.lockerInfo.isNotBlank()) add("柜点 ${profile.lockerInfo.take(20)}")
-                        profile.accessTags.take(3).forEach { add(it) }
-                        if (profile.notes.isNotBlank()) add(profile.notes.take(24))
-                    }.joinToString(" · ").take(300)
-                }.orEmpty()
-            },
+            remark = aiExtracted?.remark?.trim()?.take(300)
+                ?: parsed.remarkHint.orEmpty().trim().ifBlank {
+                    // 订单文本没有处理提示时，带出楼栋档案的固定入口提示。
+                    building?.let { profile ->
+                        buildList {
+                            if (profile.lockerInfo.isNotBlank()) {
+                                add("柜点 ${profile.lockerInfo.take(20)}")
+                            }
+                            profile.accessTags.take(3).forEach { add(it) }
+                            if (profile.notes.isNotBlank()) add(profile.notes.take(24))
+                        }.joinToString(" · ").take(300)
+                    }.orEmpty()
+                },
+            climbNote = aiExtracted?.climbNote?.trim()?.take(300).orEmpty(),
             phoneExt = parsed.phoneExt.orEmpty().trim(),
             accessCode = building?.accessCode.orEmpty().trim(),
             elevatorType = building?.elevatorType ?: ElevatorType.UNKNOWN,
             deliveryMethod = parsed.deliveryMethod ?: DeliveryMethod.UNKNOWN,
+            trustList = aiExtracted?.trustList ?: trustList,
         )
+
+        // Cross-ledger dedup runs before any media is copied so a duplicate leaves no orphan file.
+        val duplicate = repository.findDuplicateRecord(draft)
+        if (duplicate != null) {
+            preImportedMedia?.let(mediaStore::deleteDraft)
+            return@withContext Saved(
+                recordId = duplicate.id,
+                draft = draft,
+                sourceLabel = sourceLabel,
+                skippedDuplicate = true,
+            )
+        }
 
         var media: MediaDraft? = null
         val owned = preImportedMedia == null
@@ -142,7 +169,7 @@ class OrderAutoSaver(
     }
 
     companion object {
-        const val UNKNOWN_LOCATION = "未知楼栋-待确认"
+        const val UNKNOWN_LOCATION = "未知位置"
 
         private val ADDRESS_HINT = Regex(
             "小区|花园|公寓|大厦|苑|号楼|栋|单元|路|街|道|巷|广场|城|村|居|府|公馆",

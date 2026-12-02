@@ -80,7 +80,8 @@ class OrderAutoSaveTest {
         assertEquals("2145", record.phoneTail)
         assertEquals("21", record.floor)
         assertEquals("2103", record.roomNo)
-        assertEquals(TriState.UNKNOWN, record.noStairs)
+        // v2.4 产品决策：无证据时默认「要爬楼」，UNKNOWN 仅保留在门/下楼等字段。
+        assertEquals(TriState.NO, record.noStairs)
         assertTrue(repository.getRecord(saved.recordId)!!.attachments.isEmpty())
     }
 

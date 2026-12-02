@@ -14,7 +14,7 @@ fun formatFullDateTime(millis: Long): String =
     SimpleDateFormat("yyyy年M月d日 HH:mm", Locale.CHINA).format(Date(millis))
 
 fun backupFileName(now: Long = System.currentTimeMillis()): String =
-    "楼记备份-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.CHINA).format(Date(now)) + ".zip"
+    "用户记录表备份-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.CHINA).format(Date(now)) + ".zip"
 
 fun formatDuration(millis: Long): String {
     val totalSeconds = (millis / 1000).coerceAtLeast(0)
@@ -45,8 +45,7 @@ fun placeDisplay(floor: String, room: String): String {
 
 fun TriState.climbLabel(): String = when (this) {
     TriState.YES -> "不用爬楼"
-    TriState.NO -> "要爬楼"
-    TriState.UNKNOWN -> "待确认"
+    TriState.NO, TriState.UNKNOWN -> "要爬楼"
 }
 
 fun TriState.shortYesNo(unknown: String = "未知"): String = when (this) {
@@ -81,19 +80,17 @@ fun Gender.label(): String = when (this) {
 
 fun RecordWithAttachments.shareText(): String {
     val record = record
+    val note = record.remark.ifBlank { record.personalityNote }
     val lines = buildList {
-        add("楼记 · ${record.location}")
-        if (record.orderNo.isNotBlank()) add("订单：${record.orderNo}")
+        add("用户记录表 · ${record.location}")
         add("性别：${record.gender.label()}" + if (record.phoneTail.isNotBlank()) " · 尾号 ${record.phoneTail}" else "")
         val place = placeDisplay(record.floor, record.roomNo)
         if (place != "未填") add("楼层/房号：$place")
-        add("不用爬楼：${record.noStairs.shortYesNo()}")
+        add("不用爬楼：${record.noStairs.shortYesNo(unknown = "否")}")
         if (record.climbNote.isNotBlank()) add("爬楼说明：${record.climbNote}")
         add("门：${record.doorIntact.doorLabel()} · 上面能开门：${record.canOpenFromAbove.canOpenLabel()}")
         add("会下来拿：${record.willComeDown.comeDownLabel()}")
-        if (record.personalityTags.isNotEmpty()) add("性格：${record.personalityTags.joinToString(" / ")}")
-        if (record.personalityNote.isNotBlank()) add("性格备注：${record.personalityNote}")
-        if (record.remark.isNotBlank()) add("备注：${record.remark}")
+        if (note.isNotBlank()) add("备注：$note")
         if (attachments.isNotEmpty()) add("现场：${attachments.size} 个附件")
     }
     return lines.joinToString("\n")
@@ -101,11 +98,10 @@ fun RecordWithAttachments.shareText(): String {
 
 fun recordSearchSubtitle(item: RecordWithAttachments): String {
     val parts = buildList {
-        if (item.record.orderNo.isNotBlank()) add("#${item.record.orderNo}")
         if (item.record.phoneTail.isNotBlank()) add("尾号 ${item.record.phoneTail}")
         if (item.record.gender != Gender.UNKNOWN) add(item.record.gender.label())
     }
-    return if (parts.isEmpty()) "未填订单信息" else parts.joinToString(" · ")
+    return if (parts.isEmpty()) "未填尾号" else parts.joinToString(" · ")
 }
 
 /**

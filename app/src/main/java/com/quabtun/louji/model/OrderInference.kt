@@ -14,18 +14,17 @@ object OrderInference {
         elevatorType: ElevatorType?,
         floor: String?,
         rawText: String?,
-        warningAtBuilding: Boolean = false,
     ): TriState {
         val text = rawText.orEmpty()
         if (noStairsHints.containsMatchIn(text)) return TriState.YES
         if (deliveryMethod == DeliveryMethod.COME_DOWN) return TriState.YES
         if (stairsHints.containsMatchIn(text)) return TriState.NO
-        if (warningAtBuilding) return TriState.UNKNOWN
+        // A warning at the building no longer means "unknown": the default decision is stairs.
         if (elevatorType == ElevatorType.DIRECT) return TriState.YES
         val level = floor?.let { levelRegex.find(it)?.value?.toIntOrNull() }
         if (level != null && level >= 7 && elevatorType == ElevatorType.STAIRS_ONLY) {
             return TriState.NO
         }
-        return TriState.UNKNOWN
+        return TriState.NO
     }
 }

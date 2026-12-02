@@ -11,6 +11,7 @@ import com.quabtun.louji.model.ElevatorType
 import com.quabtun.louji.model.Gender
 import com.quabtun.louji.model.MediaDraft
 import com.quabtun.louji.model.MediaType
+import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -258,9 +259,9 @@ class BackupManager(
         onProgress: (Int, Int) -> Unit,
     ): ImportSummary {
         val manifest = readJson<BackupManifest>(File(temp, "manifest.json"))
-        if (manifest.app != "louji") throw BackupException("这不是楼记的备份文件")
+        if (manifest.app != "louji") throw BackupException("这不是用户记录表的备份文件")
         if (manifest.schema > SUPPORTED_SCHEMA) {
-            throw BackupException("备份来自更新版本的楼记，请先升级应用")
+            throw BackupException("备份来自更新版本的用户记录表，请先升级应用")
         }
         val records = readJson<List<BackupRecord>>(File(temp, "records.json"))
         if (records.size > MAX_RECORDS) throw BackupException("备份中的记录过多")
@@ -641,6 +642,9 @@ class BackupManager(
         elevatorType = record.elevatorType.name,
         deliveryMethod = record.deliveryMethod.name,
         isWarning = record.isWarning,
+        latitude = record.latitude,
+        longitude = record.longitude,
+        trustList = record.trustList.name,
         attachments = files.map { file ->
             BackupAttachment(
                 type = file.attachment.type.name,
@@ -699,6 +703,11 @@ class BackupManager(
         deliveryMethod = runCatching { DeliveryMethod.valueOf(backup.deliveryMethod) }
             .getOrDefault(DeliveryMethod.UNKNOWN),
         isWarning = backup.isWarning,
+        latitude = backup.latitude?.takeIf { it in -90.0..90.0 },
+        longitude = backup.longitude?.takeIf { it in -180.0..180.0 },
+        trustList = runCatching { TrustList.valueOf(backup.trustList) }.getOrDefault(
+            if (backup.isWarning) TrustList.BLACKLIST else TrustList.WHITELIST,
+        ),
     )
 
     private fun extensionOf(file: File): String {

@@ -9,7 +9,7 @@ data class RecordDraft(
     val roomNo: String = "",
     val doorIntact: TriState = TriState.UNKNOWN,
     val canOpenFromAbove: TriState = TriState.UNKNOWN,
-    val noStairs: TriState = TriState.UNKNOWN,
+    val noStairs: TriState = TriState.NO,
     val willComeDown: TriState = TriState.UNKNOWN,
     val personalityTags: List<String> = emptyList(),
     val personalityNote: String = "",
@@ -20,6 +20,9 @@ data class RecordDraft(
     val elevatorType: ElevatorType = ElevatorType.UNKNOWN,
     val deliveryMethod: DeliveryMethod = DeliveryMethod.UNKNOWN,
     val isWarning: Boolean = false,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val trustList: TrustList = TrustList.WHITELIST,
 ) {
     fun hasMeaningfulContent(): Boolean =
         location.isNotBlank() ||
@@ -33,7 +36,7 @@ data class RecordDraft(
             accessCode.isNotBlank() ||
             phoneExt.isNotBlank() ||
             personalityTags.isNotEmpty() ||
-            noStairs != TriState.UNKNOWN ||
+            noStairs != TriState.NO ||
             doorIntact != TriState.UNKNOWN ||
             canOpenFromAbove != TriState.UNKNOWN ||
             willComeDown != TriState.UNKNOWN ||
@@ -41,3 +44,14 @@ data class RecordDraft(
             deliveryMethod != DeliveryMethod.UNKNOWN ||
             isWarning
 }
+
+/**
+ * Older records kept their free-form note in [RecordDraft.personalityNote]. The simplified form
+ * only shows `remark`, so surface the legacy text when the new field is still empty.
+ */
+fun RecordDraft.withLegacyRemarkMigrated(): RecordDraft =
+    if (remark.isBlank() && personalityNote.isNotBlank()) {
+        copy(remark = personalityNote.take(300))
+    } else {
+        this
+    }

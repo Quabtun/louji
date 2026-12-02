@@ -61,18 +61,19 @@ import androidx.navigation.navArgument
 import com.quabtun.louji.data.AppSettings
 import com.quabtun.louji.data.OrderAutoSaver
 import com.quabtun.louji.data.SharePayload
+import com.quabtun.louji.data.ai.AiAnalyzeOutcome
+import com.quabtun.louji.data.ai.AiExtractedRecord
 import com.quabtun.louji.model.BackupReminder
+import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.ui.AppViewModelFactory
-import com.quabtun.louji.ui.building.BuildingDetailScreen
-import com.quabtun.louji.ui.building.BuildingViewModel
-import com.quabtun.louji.ui.building.BuildingWikiScreen
 import com.quabtun.louji.ui.detail.RecordDetailScreen
 import com.quabtun.louji.ui.detail.RecordDetailViewModel
 import com.quabtun.louji.ui.edit.RecordEditScreen
 import com.quabtun.louji.ui.edit.RecordEditViewModel
 import com.quabtun.louji.ui.list.RecordListScreen
 import com.quabtun.louji.ui.list.RecordListViewModel
-import com.quabtun.louji.ui.lock.AppLockScreen
+import com.quabtun.louji.ui.map.MapScreen
+import com.quabtun.louji.ui.map.MapViewModel
 import com.quabtun.louji.ui.media.ImageAnnotationScreen
 import com.quabtun.louji.ui.media.MediaViewerScreen
 import com.quabtun.louji.ui.media.MediaViewerViewModel
@@ -81,8 +82,6 @@ import com.quabtun.louji.ui.media.RecordMediaViewModel
 import com.quabtun.louji.ui.onboarding.OnboardingScreen
 import com.quabtun.louji.ui.settings.SettingsScreen
 import com.quabtun.louji.ui.settings.SettingsViewModel
-import com.quabtun.louji.ui.stats.StatsScreen
-import com.quabtun.louji.ui.stats.StatsViewModel
 import com.quabtun.louji.ui.theme.LouJiTheme
 import com.quabtun.louji.ui.update.UpdateSheet
 import com.quabtun.louji.ui.update.UpdateUiState
@@ -133,6 +132,9 @@ class MainActivity : ComponentActivity() {
                 if (text != null || stream != null) {
                     container.shareIntake.submit(SharePayload(text = text, imageUri = stream))
                     shareTick++
+                    // The activity can be recreated (rotation / theme change) with the same
+                    // launch intent; consume it so a share is never auto-saved twice.
+                    setIntent(Intent())
                 }
             }
             else -> {
@@ -140,6 +142,7 @@ class MainActivity : ComponentActivity() {
                 if (kind != null) {
                     shortcutKind = kind
                     shortcutTick++
+                    setIntent(Intent())
                 }
             }
         }
@@ -149,15 +152,14 @@ class MainActivity : ComponentActivity() {
 private const val EXTRA_SHORTCUT = "louji.shortcut"
 
 private const val ROUTE_LEDGER = "ledger"
-private const val ROUTE_BUILDINGS = "buildings"
-private const val ROUTE_INSIGHTS = "insights"
+private const val ROUTE_MAP = "map"
 private const val ROUTE_ME = "me"
 private const val ROUTE_EDIT =
-    "edit?recordId={recordId}&duplicateId={duplicateId}&building={building}&pasteNow={pasteNow}"
+    "edit?recordId={recordId}&building={building}&pasteNow={pasteNow}" +
+        "&lat={lat}&lng={lng}&trustList={trustList}"
 private const val ROUTE_DETAIL = "detail/{recordId}"
 private const val ROUTE_RECORD_MEDIA = "record-media/{recordId}"
 private const val ROUTE_VIEWER = "viewer/{recordId}?index={index}"
-private const val ROUTE_BUILDING = "building/{location}"
 private const val ROUTE_ANNOTATE = "annotate/{attachmentId}"
 private const val GITHUB_URL = "https://github.com/Quabtun/louji"
 
@@ -179,6 +181,7 @@ private fun LouJiRoot(
     var settingsReady by remember { mutableStateOf(false) }
     var showBackupReminder by remember { mutableStateOf(false) }
     var searchFocusTick by remember { mutableIntStateOf(0) }
+    var openTrashTick by remember { mutableIntStateOf(0) }
     var shareBusy by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -203,9 +206,8 @@ private fun LouJiRoot(
     }
 
     LouJiTheme(themeMode = settings.themeMode) {
-        val lockState by container.lock.state.collectAsStateWithLifecycle()
         val scope = rememberCoroutineScope()
-        if (!lockState.ready || !settingsReady) {
+        if (!settingsReady) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
@@ -217,18 +219,13 @@ private fun LouJiRoot(
             )
             return@LouJiTheme
         }
-        if (lockState.locked) {
-            AppLockScreen(onUnlocked = container.lock::unlock)
-            return@LouJiTheme
-        }
 
         val navController = rememberNavController()
         val backStack by navController.currentBackStackEntryAsState()
         val currentRoute = backStack?.destination?.route
         val showBottomBar = currentRoute in setOf(
             ROUTE_LEDGER,
-            ROUTE_BUILDINGS,
-            ROUTE_INSIGHTS,
+            ROUTE_MAP,
             ROUTE_ME,
         )
 
@@ -242,17 +239,42 @@ private fun LouJiRoot(
 
         suspend fun prepareSharedOrder(payload: SharePayload): PreparedShare {
             val text = payload.text?.trim().orEmpty()
-            val fromText = if (text.isNotEmpty()) {
-                ClipboardOrderParser.parse(text)
-            } else {
-                ParsedOrder()
-            }
             // Copy the screenshot first: the external URI can be revoked as soon as this method
             // returns, and the edit form must still be able to attach it.
             val media = if (payload.imageMedia == null && payload.imageUri != null) {
                 runCatching { container.mediaStore.importFromUri(payload.imageUri) }.getOrNull()
             } else {
                 payload.imageMedia
+            }
+            // AI is strictly best-effort: any failure flows into the existing local pipeline.
+            val aiExtracted = if (text.isNotEmpty() || payload.imageUri != null) {
+                when (
+                    val outcome = container.aiOrderAnalyzer.analyze(
+                        text = text,
+                        imageUri = payload.imageUri,
+                        overrideTrustList = TrustList.WHITELIST,
+                    )
+                ) {
+                    is AiAnalyzeOutcome.Success -> outcome.extracted
+                        .takeIf { it.hasUsableFields() }
+                    else -> null
+                }
+            } else {
+                null
+            }
+            if (aiExtracted != null) {
+                return PreparedShare(
+                    parsed = ParsedOrder(),
+                    rawText = text,
+                    ocr = null,
+                    media = media,
+                    aiExtracted = aiExtracted,
+                )
+            }
+            val fromText = if (text.isNotEmpty()) {
+                ClipboardOrderParser.parse(text)
+            } else {
+                ParsedOrder()
             }
             val ocr = payload.ocr ?: payload.imageUri?.let { uri ->
                 runCatching { container.orderTextRecognizer.analyze(uri) }.getOrElse {
@@ -278,15 +300,19 @@ private fun LouJiRoot(
             if (shareTick == 0) return@LaunchedEffect
             val payload = container.shareIntake.payload.value ?: return@LaunchedEffect
             if (!settings.autoSaveOrders) {
-                if (payload.ocr == null && payload.imageMedia == null) {
-                    // Prepare once here so the form never re-reads a revoked external URI.
+                if (payload.aiExtracted == null) {
+                    // Prepare once here so the form never re-reads a revoked external URI and
+                    // receives the AI result without a second network round-trip.
+                    shareBusy = true
                     val prepared = runCatching { prepareSharedOrder(payload) }.getOrNull()
+                    shareBusy = false
                     if (prepared != null) {
                         container.shareIntake.submit(
                             payload.copy(
                                 ocr = prepared.ocr,
                                 imageMedia = prepared.media,
                                 text = payload.text ?: prepared.rawText.takeIf { it.isNotBlank() },
+                                aiExtracted = prepared.aiExtracted,
                             ),
                         )
                     }
@@ -298,13 +324,18 @@ private fun LouJiRoot(
             shareBusy = true
             val prepared = runCatching { prepareSharedOrder(payload) }
             val result = prepared.mapCatching { item ->
-                if (item.parsed.isEmpty) error("empty order")
+                if (item.aiExtracted == null && item.parsed.isEmpty) error("empty order")
                 container.orderAutoSaver.save(
                     parsed = item.parsed,
                     screenshotUri = if (item.media == null) payload.imageUri else null,
-                    sourceLabel = if (payload.imageUri != null) "分享截图" else "分享文字",
+                    sourceLabel = when {
+                        item.aiExtracted != null -> "AI 分析"
+                        payload.imageUri != null -> "分享截图"
+                        else -> "分享文字"
+                    },
                     rawText = item.rawText,
                     preImportedMedia = item.media,
+                    aiExtracted = item.aiExtracted,
                 )
             }
             shareBusy = false
@@ -314,7 +345,13 @@ private fun LouJiRoot(
                         popUpTo(ROUTE_LEDGER)
                     }
                     scope.launch {
-                        snackbarHostState.showSnackbar("已自动保存：${saved.label()}")
+                        snackbarHostState.showSnackbar(
+                            if (saved.skippedDuplicate) {
+                                "已存在相同记录，已为你打开原记录（未重复保存）"
+                            } else {
+                                "已自动保存：${saved.label()}"
+                            },
+                        )
                     }
                 },
                 onFailure = { error ->
@@ -324,6 +361,7 @@ private fun LouJiRoot(
                         payload.copy(
                             ocr = preparedShare?.ocr,
                             imageMedia = preparedShare?.media,
+                            aiExtracted = preparedShare?.aiExtracted,
                         ),
                     )
                     navController.navigate(editRoute())
@@ -375,53 +413,31 @@ private fun LouJiRoot(
                             val viewModel: RecordListViewModel = viewModel(factory = factory)
                             RecordListScreen(
                                 viewModel = viewModel,
-                                onCreate = { navController.navigate(editRoute()) },
+                                onCreate = { trustList ->
+                                    navController.navigate(editRoute(trustList = trustList))
+                                },
                                 onOpenDetail = { id -> navController.navigate("detail/$id") },
-                                onOpenInsights = { switchTab(ROUTE_INSIGHTS) },
-                                insightsVisible = settings.showInsightsTab,
-                                batchAndArchiveEnabled = settings.enableBatchAndArchive,
-                                quickSaveBarVisible = settings.showQuickSaveBar,
-                                onOpenBuilding = { location ->
-                                    navController.navigate("building/${Uri.encode(location)}")
-                                },
-                                onDuplicate = { id ->
-                                    navController.navigate(editRoute(duplicateId = id))
-                                },
-                                onQuickEdit = { text, imageUri, message, ocr, media ->
-                                    if (message != null) {
-                                        scope.launch { snackbarHostState.showSnackbar(message) }
-                                    }
-                                    container.shareIntake.submit(
-                                        SharePayload(
-                                            text = text,
-                                            imageUri = imageUri,
-                                            ocr = ocr,
-                                            imageMedia = media,
+                                openTrashTick = openTrashTick,
+                                focusSearchTick = searchFocusTick,
+                                onOpenTrashConsumed = { openTrashTick = 0 },
+                                onFocusSearchConsumed = { searchFocusTick = 0 },
+                            )
+                        }
+                        composable(ROUTE_MAP) {
+                            val viewModel: MapViewModel = viewModel(factory = factory)
+                            MapScreen(
+                                viewModel = viewModel,
+                                onOpenDetail = { id -> navController.navigate("detail/$id") },
+                                onCreateAt = { location, latitude, longitude ->
+                                    navController.navigate(
+                                        editRoute(
+                                            building = location,
+                                            lat = com.quabtun.louji.util.ExternalMapNavigator
+                                                .formatCoordinate(latitude),
+                                            lng = com.quabtun.louji.util.ExternalMapNavigator
+                                                .formatCoordinate(longitude),
                                         ),
                                     )
-                                    navController.navigate(editRoute())
-                                },
-                                focusSearch = searchFocusTick > 0,
-                            )
-                        }
-                        composable(ROUTE_BUILDINGS) {
-                            val viewModel: BuildingViewModel = viewModel(factory = factory)
-                            BuildingWikiScreen(
-                                viewModel = viewModel,
-                                onOpenBuilding = { location ->
-                                    navController.navigate("building/${Uri.encode(location)}")
-                                },
-                                onCreateRecordAt = { location ->
-                                    navController.navigate(editRoute(building = location))
-                                },
-                            )
-                        }
-                        composable(ROUTE_INSIGHTS) {
-                            val viewModel: StatsViewModel = viewModel(factory = factory)
-                            StatsScreen(
-                                viewModel = viewModel,
-                                onOpenBuilding = { location ->
-                                    navController.navigate("building/${Uri.encode(location)}")
                                 },
                             )
                         }
@@ -438,16 +454,19 @@ private fun LouJiRoot(
                                         )
                                     }
                                 },
+                                onOpenTrash = {
+                                    openTrashTick++
+                                    switchTab(ROUTE_LEDGER)
+                                },
+                                onOpenRecord = { id ->
+                                    navController.navigate("detail/$id")
+                                },
                             )
                         }
                         composable(
                             route = ROUTE_EDIT,
                             arguments = listOf(
                                 navArgument("recordId") {
-                                    type = NavType.LongType
-                                    defaultValue = -1L
-                                },
-                                navArgument("duplicateId") {
                                     type = NavType.LongType
                                     defaultValue = -1L
                                 },
@@ -459,24 +478,52 @@ private fun LouJiRoot(
                                     type = NavType.IntType
                                     defaultValue = 0
                                 },
+                                navArgument("lat") {
+                                    type = NavType.StringType
+                                    defaultValue = ""
+                                },
+                                navArgument("lng") {
+                                    type = NavType.StringType
+                                    defaultValue = ""
+                                },
+                                navArgument("trustList") {
+                                    type = NavType.StringType
+                                    defaultValue = TrustList.WHITELIST.name
+                                },
                             ),
                         ) { entry ->
                             val viewModel: RecordEditViewModel = viewModel(factory = factory)
+                            val initialLatitude = entry.arguments?.getString("lat")
+                                ?.toDoubleOrNull()
+                                ?.takeIf { it in -90.0..90.0 }
+                            val initialLongitude = entry.arguments?.getString("lng")
+                                ?.toDoubleOrNull()
+                                ?.takeIf { it in -180.0..180.0 }
+                            val initialTrustList = runCatching {
+                                TrustList.valueOf(
+                                    entry.arguments?.getString("trustList")
+                                        ?: TrustList.WHITELIST.name,
+                                )
+                            }.getOrDefault(TrustList.WHITELIST)
                             RecordEditScreen(
                                 viewModel = viewModel,
                                 mediaStore = container.mediaStore,
                                 recordId = entry.arguments?.getLong("recordId")?.takeIf { it > 0 },
-                                duplicateId = entry.arguments?.getLong("duplicateId")
-                                    ?.takeIf { it > 0 },
                                 initialLocation = entry.arguments?.getString("building")
                                     ?.takeIf { it.isNotBlank() },
-                                shareIntake = container.shareIntake,
+                                initialLatitude = initialLatitude,
+                                initialLongitude = initialLongitude,
+                                initialTrustList = initialTrustList,
                                 autoPaste = entry.arguments?.getInt("pasteNow") == 1,
-                                fullFormFields = settings.enableFullFormFields,
                                 mediaProTools = settings.enableMediaProTools,
                                 onBack = { navController.popBackStack() },
                                 onSaved = { id ->
                                     navController.navigate("detail/$id") { popUpTo(ROUTE_LEDGER) }
+                                },
+                                onOpenExisting = { id ->
+                                    navController.navigate("detail/$id") {
+                                        popUpTo(ROUTE_LEDGER)
+                                    }
                                 },
                                 onOpenAnnotate = { attachmentId ->
                                     navController.navigate("annotate/$attachmentId")
@@ -494,9 +541,6 @@ private fun LouJiRoot(
                                 recordId = recordId,
                                 onBack = { navController.popBackStack() },
                                 onEdit = { id -> navController.navigate(editRoute(recordId = id)) },
-                                onDuplicate = { id ->
-                                    navController.navigate(editRoute(duplicateId = id))
-                                },
                                 onArchive = { archived ->
                                     viewModel.setArchived(archived)
                                     navController.popBackStack()
@@ -510,28 +554,8 @@ private fun LouJiRoot(
                                 mediaProToolsEnabled = settings.enableMediaProTools,
                                 showEmptyDetailFields = settings.showEmptyDetailFields,
                                 batchAndArchiveEnabled = settings.enableBatchAndArchive,
-                                onOpenBuilding = { location ->
-                                    navController.navigate("building/${Uri.encode(location)}")
-                                },
                                 onOpenAnnotate = { attachmentId ->
                                     navController.navigate("annotate/$attachmentId")
-                                },
-                            )
-                        }
-                        composable(
-                            route = ROUTE_BUILDING,
-                            arguments = listOf(navArgument("location") { type = NavType.StringType }),
-                        ) { entry ->
-                            val location = entry.arguments?.getString("location").orEmpty()
-                            val viewModel: BuildingViewModel = viewModel(factory = factory)
-                            BuildingDetailScreen(
-                                viewModel = viewModel,
-                                mediaStore = container.mediaStore,
-                                location = location,
-                                onBack = { navController.popBackStack() },
-                                onOpenRecord = { id -> navController.navigate("detail/$id") },
-                                onCreateRecordAt = { place ->
-                                    navController.navigate(editRoute(building = place))
                                 },
                             )
                         }
@@ -604,16 +628,11 @@ private fun LouJiRoot(
                             val icon: Int,
                         )
 
-                        val tabs = buildList {
-                            add(Tab(ROUTE_LEDGER, "台账", R.drawable.ic_stairs))
-                            if (settings.showBuildingTab) {
-                                add(Tab(ROUTE_BUILDINGS, "楼栋库", R.drawable.ic_building))
-                            }
-                            if (settings.showInsightsTab) {
-                                add(Tab(ROUTE_INSIGHTS, "洞察", R.drawable.ic_chart))
-                            }
-                            add(Tab(ROUTE_ME, "我的", R.drawable.ic_person))
-                        }
+                        val tabs = listOf(
+                            Tab(ROUTE_LEDGER, "主页", R.drawable.ic_stairs),
+                            Tab(ROUTE_MAP, "地图", R.drawable.ic_pin),
+                            Tab(ROUTE_ME, "我的", R.drawable.ic_person),
+                        )
                         tabs.forEach { tab ->
                             NavigationBarItem(
                                 selected = currentRoute == tab.route,
@@ -738,11 +757,15 @@ private fun LouJiRoot(
 
 private fun editRoute(
     recordId: Long? = null,
-    duplicateId: Long? = null,
     building: String? = null,
     pasteNow: Boolean = false,
-): String = "edit?recordId=${recordId ?: -1}&duplicateId=${duplicateId ?: -1}" +
-    "&building=${Uri.encode(building.orEmpty())}&pasteNow=${if (pasteNow) 1 else 0}"
+    lat: String = "",
+    lng: String = "",
+    trustList: TrustList = TrustList.WHITELIST,
+): String = "edit?recordId=${recordId ?: -1}" +
+    "&building=${Uri.encode(building.orEmpty())}&pasteNow=${if (pasteNow) 1 else 0}" +
+    "&lat=${Uri.encode(lat)}&lng=${Uri.encode(lng)}" +
+    "&trustList=${trustList.name}"
 
 /** Everything the share pipeline learned once, reused by the edit form on failure. */
 private data class PreparedShare(
@@ -750,4 +773,5 @@ private data class PreparedShare(
     val rawText: String,
     val ocr: com.quabtun.louji.data.OcrResult?,
     val media: com.quabtun.louji.model.MediaDraft?,
+    val aiExtracted: AiExtractedRecord? = null,
 )

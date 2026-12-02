@@ -9,6 +9,7 @@ import com.quabtun.louji.model.DeliveryMethod
 import com.quabtun.louji.model.ElevatorType
 import com.quabtun.louji.model.Gender
 import com.quabtun.louji.model.MediaType
+import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
 
 @Entity(
@@ -45,6 +46,11 @@ data class RecordEntity(
     val elevatorType: ElevatorType = ElevatorType.UNKNOWN,
     val deliveryMethod: DeliveryMethod = DeliveryMethod.UNKNOWN,
     val isWarning: Boolean = false,
+    // Optional coordinates captured when the rider taps "use current location"; stage 2 map
+    // consumes these and older rows simply have no pin.
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val trustList: TrustList = TrustList.WHITELIST,
 )
 
 @Entity(

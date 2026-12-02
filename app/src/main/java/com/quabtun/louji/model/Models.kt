@@ -49,8 +49,18 @@ enum class RecordFilter {
     NO_STAIRS,
     WILL_COME_DOWN,
     WARNING,
-    PENDING,
 }
+
+/** Two-way customer classification used by the ledger and the map. */
+enum class TrustList {
+    WHITELIST,
+    BLACKLIST,
+}
+
+data class TrustListCounts(
+    val whitelist: Int = 0,
+    val blacklist: Int = 0,
+)
 
 object PersonalityTags {
     val presets = listOf(

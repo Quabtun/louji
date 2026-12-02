@@ -7,6 +7,7 @@ import com.quabtun.louji.model.Gender
 import com.quabtun.louji.model.MediaType
 import com.quabtun.louji.model.TriState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -66,15 +67,54 @@ class FormattersTest {
             createdAt = 1,
         )
         val text = RecordWithAttachments(record, listOf(attachment)).shareText()
+        assertTrue(text.contains("用户记录表 · 阳光花园"))
         assertTrue(text.contains("阳光花园"))
-        assertTrue(text.contains("A1"))
         assertTrue(text.contains("4821"))
         assertTrue(text.contains("7F · 301"))
         assertTrue(text.contains("不用爬楼：是"))
         assertTrue(text.contains("爬楼说明：客户会下楼拿"))
         assertTrue(text.contains("门：完好"))
-        assertTrue(text.contains("爽快"))
         assertTrue(text.contains("备注：门禁在左手边"))
         assertTrue(text.contains("1 个附件"))
+        // Order number, access code and personality tags no longer exist in the form.
+        assertFalse(text.contains("A1"))
+        assertFalse(text.contains("爽快"))
+    }
+
+    @Test
+    fun backupFileNameUsesNewBrand() {
+        val name = backupFileName(0L)
+        assertTrue(name.startsWith("用户记录表备份-"))
+        assertTrue(name.endsWith(".zip"))
+        assertFalse(name.contains("楼记"))
+    }
+
+    @Test
+    fun shareTextFallsBackToLegacyPersonalityNote() {
+        val record = RecordEntity(
+            id = 2,
+            location = "锦绣公寓",
+            orderNo = "",
+            gender = Gender.UNKNOWN,
+            phoneTail = "",
+            floor = "",
+            roomNo = "",
+            doorIntact = TriState.UNKNOWN,
+            canOpenFromAbove = TriState.UNKNOWN,
+            noStairs = TriState.UNKNOWN,
+            willComeDown = TriState.UNKNOWN,
+            personalityTags = emptyList(),
+            personalityNote = "老备注内容",
+            remark = "",
+            climbNote = "",
+            createdAt = 1L,
+            updatedAt = 1L,
+        )
+
+        val text = RecordWithAttachments(record, emptyList()).shareText()
+
+        assertTrue(text.contains("备注：老备注内容"))
+        assertTrue(text.contains("不用爬楼：否"))
+        assertEquals("要爬楼", TriState.UNKNOWN.climbLabel())
     }
 }

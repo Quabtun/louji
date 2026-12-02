@@ -1,0 +1,267 @@
+package com.quabtun.louji.data.ai
+
+import com.quabtun.louji.util.ClipboardOrderParser
+
+/**
+ * 本地出站脱敏引擎与出站安全门禁。纯 Kotlin（无 Android 依赖），供云端 AI 出站、日志落盘、
+ * 地图搜索、外部导航等所有可能离开本机的环节统一调用。
+ *
+ * 铁律：本地临时提取的 [RedactionResult.localPhoneTail] 只存活于单次调用的方法栈内存中，
+ * 调用结束即销毁；绝不写入日志、DataStore 或上传。
+ */
+object LocalPrivacyRedactor {
+
+    data class RedactionResult(
+        val redactedText: String,
+        val localPhoneTail: String?,
+        val redactedCount: Int,
+    )
+
+    /** 云端 AI 出站前强制调用的完整脱敏管线。 */
+    fun redactForCloud(rawText: String): RedactionResult {
+        // 第一步：本地提取 4 位尾号（先复用 ClipboardOrderParser，再回退到首个合法手机号后 4 位）。
+        val parsedTail = ClipboardOrderParser.parse(rawText).phoneTail
+            ?.filter(Char::isDigit)
+            ?.takeLast(4)
+            ?.takeIf { it.length == 4 }
+        val localPhoneTail = parsedTail ?: PHONE_SEPARATED.find(rawText)
+            ?.value
+            ?.filter(Char::isDigit)
+            ?.takeLast(4)
+            ?.takeIf { it.length == 4 }
+
+        val counter = IntArray(1)
+        val redacted = redactCore(rawText, counter)
+        return RedactionResult(
+            redactedText = redacted,
+            localPhoneTail = localPhoneTail,
+            redactedCount = counter[0],
+        )
+    }
+
+    /**
+     * 最终出站熔断断言：请求体发出前对整个 JSON 做二次扫描，发现任何明文敏感痕迹即返回 true。
+     */
+    fun containsBlockedOutboundSecret(payload: String): Boolean = BLOCKED_PATTERNS.any {
+        it.containsMatchIn(payload)
+    }
+
+    /** 云端响应本地清洗 + 本地尾号安全回填。 */
+    fun sanitizeExtractedRecord(
+        extracted: AiExtractedRecord,
+        localPhoneTail: String?,
+    ): AiExtractedRecord {
+        val tail = localPhoneTail
+            ?.filter(Char::isDigit)
+            ?.takeLast(4)
+            ?.takeIf { it.length == 4 }
+            ?: extracted.phoneTail
+                ?.filter(Char::isDigit)
+                ?.takeLast(4)
+                ?.takeIf { it.length == 4 }
+        return extracted.copy(
+            location = cleanField(extracted.location),
+            roomNo = cleanField(extracted.roomNo),
+            climbNote = cleanField(extracted.climbNote),
+            remark = cleanField(extracted.remark),
+            phoneTail = tail,
+        )
+    }
+
+    /** 日志与异常消息脱敏：先压平换行防日志伪造，再跑完整脱敏规则。 */
+    fun redactForLog(message: String): String {
+        var text = message.replace('\r', ' ').replace('\n', ' ')
+        // URL 中的 user:pass@ 与 ?key= / ?token= 查询参数先独立处理。
+        text = URL_CREDENTIALS.replace(text) { match ->
+            "${match.groupValues[1]}[REDACTED_CREDENTIALS]@"
+        }
+        text = URL_QUERY_SECRET.replace(text) { match ->
+            "${match.groupValues[1]}[REDACTED_PARAM]"
+        }
+        return redactCore(text, IntArray(1))
+    }
+
+    /**
+     * 高德 Inputtips 隐私门禁：包含手机号/尾号/房号/证件/凭据或个人台账关键词时禁止发往云端，
+     * 本地记录筛选不受影响。
+     */
+    fun shouldBlockExternalMapSearch(keyword: String): Boolean {
+        val value = keyword.trim()
+        if (value.length < 2) return true
+        val digits = value.count { it.isDigit() }
+        val digitRatio = if (value.isEmpty()) 0f else digits.toFloat() / value.length.toFloat()
+        if (value.all { it.isDigit() } ||
+            (digitRatio > 0.6f && Regex("""\d{3,}""").containsMatchIn(value))
+        ) {
+            return true
+        }
+        if (PLAIN_PHONE_ONLY.containsMatchIn(value) ||
+            PHONE_SEPARATED.containsMatchIn(value) ||
+            ID_CARD.containsMatchIn(value) ||
+            EMAIL.containsMatchIn(value) ||
+            KEY_PREFIX.containsMatchIn(value)
+        ) {
+            return true
+        }
+        return PRIVACY_KEYWORDS.any { value.contains(it) }
+    }
+
+    /** 外部导航目的地清洗：去除手机号/尾号/门禁密码/脱敏标记；清洗后为空则回退「目的地」。 */
+    fun sanitizeExternalDestinationName(name: String?): String {
+        if (name.isNullOrBlank()) return FALLBACK_DESTINATION
+        var text = redactCore(name, IntArray(1))
+        text = PLACEHOLDER_TOKEN.replace(text, "")
+        text = text.replace(Regex("""\s+"""), " ")
+            .trim()
+            .trim('，', ',', '。', '；', ';', '：', ':')
+        return text.ifBlank { FALLBACK_DESTINATION }.take(60)
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // 核心脱敏管线：先高危凭据/技术敏感项，再客户 PII（长数字结构优先，避免子串误伤）。
+    // ---------------------------------------------------------------------------------------------
+    private fun redactCore(input: String, counter: IntArray): String {
+        var text = input
+        text = redact(text, PRIVATE_KEY_BLOCK, counter) { "[REDACTED_PRIVATE_KEY]" }
+        text = redact(text, BEARER_TOKEN, counter) { "Bearer [REDACTED_TOKEN]" }
+        text = redact(text, KEY_PREFIX, counter) { "[REDACTED_KEY]" }
+        text = redact(text, DATABASE_URI, counter) { "[REDACTED_URI]" }
+        text = redact(text, KEY_VALUE_SECRET, counter) { "[REDACTED_SECRET]" }
+        text = redact(text, LOCAL_ABSOLUTE_PATH, counter) { "[LOCAL_PATH]" }
+        text = redact(text, LOCAL_IP, counter) { "[LOCAL_IP]" }
+        text = redact(text, ID_CARD, counter) { "[ID_CARD]" }
+        text = redact(text, BANK_CARD, counter) { match ->
+            if (match.value.count { it.isDigit() } in 16..19) {
+                "[BANK_CARD]"
+            } else {
+                counter[0]--
+                match.value
+            }
+        }
+        text = redact(text, EMAIL, counter) { "[EMAIL]" }
+        text = redact(text, PHONE_SEPARATED, counter) { "[PHONE]" }
+        text = redact(text, MASKED_PHONE, counter) { "[PHONE]" }
+        text = redact(text, SERVICE_PHONE, counter) { "[PHONE]" }
+        text = redact(text, LANDLINE, counter) { "[PHONE]" }
+        text = redact(text, PHONE_TAIL_LABEL, counter) { match ->
+            "${match.groupValues[1]}[TAIL]"
+        }
+        text = redact(text, COURIER_ORDER_NO, counter) { "[ORDER_NO]" }
+        text = redact(text, ORDER_LABEL, counter) { "[ORDER_NO]" }
+        text = redact(text, LONG_DIGIT_RUN, counter) { "[ORDER_NO]" }
+        text = redact(text, ACCESS_CODE_LABEL, counter) { match ->
+            "${match.groupValues[1]} [ACCESS_CODE]"
+        }
+        text = redact(text, CUSTOMER_NAME_WITH_SALUTATION, counter) { match ->
+            "${match.groupValues[1]}：[NAME]${match.groupValues[3]}"
+        }
+        text = redact(text, CUSTOMER_NAME_PLAIN, counter) { match ->
+            "${match.groupValues[1]}：[NAME]"
+        }
+        return text
+    }
+
+    private fun redact(
+        text: String,
+        regex: Regex,
+        counter: IntArray,
+        replacement: (MatchResult) -> String,
+    ): String = regex.replace(text) { match ->
+        counter[0]++
+        replacement(match)
+    }
+
+    private fun cleanField(raw: String?): String? {
+        if (raw == null) return null
+        val cleaned = PLACEHOLDER_TOKEN.replace(raw, "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        return cleaned.takeIf { it.isNotEmpty() }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // 规则表
+    // ---------------------------------------------------------------------------------------------
+    private val PRIVATE_KEY_BLOCK = Regex(
+        """-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----""",
+    )
+    private val BEARER_TOKEN = Regex(
+        """(?i)\bBearer\s+[A-Za-z0-9._\-+/=]{8,}""",
+    )
+    private val KEY_PREFIX = Regex(
+        """(?i)\b(?:sk-[A-Za-z0-9_\-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z\-_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9\-]{10,})""",
+    )
+    private val DATABASE_URI = Regex(
+        """(?i)\b(?:jdbc:|mongodb(?:\+srv)?://|postgres(?:ql)?://|mysql://|redis://)\S+""",
+    )
+    private val KEY_VALUE_SECRET = Regex(
+        """(?i)\b(?:api[_-]?key|secret|token|password|passwd|access[_-]?key)\s*[:=]\s*["']?(?!\[)[^\s"'，,。;；]{4,}["']?""",
+    )
+    private val LOCAL_ABSOLUTE_PATH = Regex(
+        """(?:/(?:data|storage|sdcard|Users|home)/[^\s，,。;；"']+|[A-Za-z]:\\[^\s，,。;；"']+)""",
+    )
+    private val LOCAL_IP = Regex(
+        """(?<!\d)(?:10(?:\.\d{1,3}){3}|127(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|169\.254(?:\.\d{1,3}){2})(?!\d)""",
+    )
+    private val ID_CARD = Regex(
+        """(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[0-9Xx](?!\d)""",
+    )
+    private val BANK_CARD = Regex(
+        """(?<!\d)(?:\d{4}[\s-]?){3,4}\d{1,4}(?!\d)""",
+    )
+    private val EMAIL = Regex(
+        """[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}""",
+    )
+    private val PLAIN_PHONE_ONLY = Regex("""(?<!\d)1[3-9]\d{9}(?!\d)""")
+    private val PHONE_SEPARATED = Regex(
+        """(?<!\d)(?:\+86[\s-]*)?1[3-9]\d(?:[\s-]?)\d{4}(?:[\s-]?)\d{4}(?!\d)""",
+    )
+    private val MASKED_PHONE = Regex(
+        """(?<!\d)1[3-9]\d{0,2}[*＊×xX•·]{2,8}\d{4}(?!\d)""",
+    )
+    private val SERVICE_PHONE = Regex("""(?<!\d)400-?\d{7,8}(?!\d)""")
+    private val LANDLINE = Regex("""(?<![\d-])0\d{2,3}-?\d{7,8}(?!\d)""")
+    private val PHONE_TAIL_LABEL = Regex(
+        """(尾号|后四位|尾数)\s*[:：]?\s*(\d{3,4})""",
+    )
+    private val COURIER_ORDER_NO = Regex(
+        """(?i)\b(?:SF|YT|YD|ZT|STO|JD|JT|EMS|DB)\d{10,20}\b""",
+    )
+    private val ORDER_LABEL = Regex(
+        """(订单号|运单号|单号|流水号)\s*[:：]?\s*[A-Za-z0-9\-]{8,}""",
+    )
+    private val LONG_DIGIT_RUN = Regex("""(?<!\d)\d{12,}(?!\d)""")
+    private val ACCESS_CODE_LABEL = Regex(
+        """(门禁|密码|开锁码|大门密码|取件码|取餐码)\s*[:：#]?\s*[0-9*#]{3,12}""",
+    )
+    private val CUSTOMER_NAME_WITH_SALUTATION = Regex(
+        """(收件人|收货人|联系人|顾客|客户|下单人)\s*[:：]\s*([\u4e00-\u9fa5]{1,4})(先生|女士|小姐|太太|帅哥|美女)""",
+    )
+    private val CUSTOMER_NAME_PLAIN = Regex(
+        """(收件人|收货人|联系人|顾客|客户|下单人)\s*[:：]\s*([\u4e00-\u9fa5]{1,4})""",
+    )
+
+    private val URL_CREDENTIALS = Regex("""(?i)(://)[^\s/@:]+:[^\s/@]+@""")
+    private val URL_QUERY_SECRET = Regex(
+        """(?i)([?&](?:key|token|apikey|api_key|access_token)=)[^&\s"'，,。;；]+""",
+    )
+
+    private val PLACEHOLDER_TOKEN = Regex(
+        """\[(?:PHONE|NAME|ORDER_NO|TAIL|ACCESS_CODE|REDACTED[A-Z_]*)\]""",
+    )
+
+    private val BLOCKED_PATTERNS = listOf(
+        Regex("""data:image/"""),
+        PLAIN_PHONE_ONLY,
+        ID_CARD,
+        Regex("""-----BEGIN"""),
+        Regex("""(?i)\b(?:sk-|ghp_|AKIA)"""),
+    )
+
+    private val PRIVACY_KEYWORDS = listOf(
+        "尾号", "手机", "电话", "联系", "房号", "门牌", "黑名单", "白名单", "备注",
+        "客户", "顾客", "会下楼", "门坏", "门损", "密码", "男", "女", "差评", "投诉",
+    )
+
+    private const val FALLBACK_DESTINATION = "目的地"
+}

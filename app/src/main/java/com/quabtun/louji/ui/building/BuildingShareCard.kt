@@ -29,7 +29,7 @@ object BuildingShareCard {
         context: Context,
         profile: BuildingProfileEntity,
         stats: BuildingStats,
-        includeCode: Boolean,
+        @Suppress("UNUSED_PARAMETER") includeCode: Boolean,
     ): File {
         val facts = buildList {
             add("电梯：${profile.elevatorType.elevatorLabel()}")
@@ -38,9 +38,7 @@ object BuildingShareCard {
                 add("上面：${profile.canOpenFromAbove.canOpenLabel()}")
             }
             if (profile.lockerInfo.isNotBlank()) add("外卖柜：${profile.lockerInfo}")
-            if (includeCode && profile.accessCode.isNotBlank()) {
-                add("门禁密码：#${profile.accessCode}")
-            }
+            // 铁律：门禁/取件密码绝不渲染进分享图，includeCode 参数保留仅为调用方兼容。
         }
         val tags = profile.accessTags
         val note = profile.notes.trim()
@@ -64,7 +62,7 @@ object BuildingShareCard {
             18f, 18f, solid(Color.parseColor("#FFB800")),
         )
         canvas.drawText("楼", PAD + 16f, PAD + 54f, paint(40f, Color.parseColor("#111827"), bold = true))
-        canvas.drawText("楼记 · 楼栋通行攻略", PAD + 96f, PAD + 52f, brand)
+        canvas.drawText("用户记录表 · 楼栋通行攻略", PAD + 96f, PAD + 52f, brand)
 
         var y = PAD + 160f
         canvas.drawText(profile.location, PAD.toFloat(), y, title)
@@ -122,7 +120,7 @@ object BuildingShareCard {
 
         y += 30f
         canvas.drawText(
-            "由「楼记」生成 · 已隐去订单号、手机尾号、房号与客户评价",
+            "由「用户记录表」生成 · 已隐去订单号、手机尾号、房号与客户评价",
             PAD.toFloat(),
             y,
             caption,

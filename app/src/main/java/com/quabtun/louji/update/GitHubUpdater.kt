@@ -490,7 +490,7 @@ class GitHubUpdater(
 
     fun install(apk: File) {
         if (!canInstallPackages()) {
-            throw SecurityException("需要允许楼记安装未知应用")
+            throw SecurityException("需要允许用户记录表安装未知应用")
         }
         val uri = FileProvider.getUriForFile(
             context,

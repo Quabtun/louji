@@ -6,6 +6,7 @@ import com.quabtun.louji.model.DeliveryMethod
 import com.quabtun.louji.model.ElevatorType
 import com.quabtun.louji.model.Gender
 import com.quabtun.louji.model.MediaType
+import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -53,6 +54,13 @@ class Converters {
     @TypeConverter
     fun stringToAttachmentCategory(value: String): AttachmentCategory =
         runCatching { AttachmentCategory.valueOf(value) }.getOrDefault(AttachmentCategory.OTHER)
+
+    @TypeConverter
+    fun trustListToString(value: TrustList): String = value.name
+
+    @TypeConverter
+    fun stringToTrustList(value: String): TrustList =
+        runCatching { TrustList.valueOf(value) }.getOrDefault(TrustList.WHITELIST)
 
     @TypeConverter
     fun tagsToString(value: List<String>): String =

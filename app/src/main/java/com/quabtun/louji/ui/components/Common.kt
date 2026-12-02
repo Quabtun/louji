@@ -46,20 +46,25 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.quabtun.louji.R
 import com.quabtun.louji.model.MediaType
+import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
 import com.quabtun.louji.ui.theme.LocalLouJiStatusColors
 import com.quabtun.louji.ui.theme.StampShape
+import com.quabtun.louji.ui.theme.TabularNumbers
+import com.quabtun.louji.util.floorDisplay
 import java.io.File
 
 /** Keeps long forms readable on tablets and landscape without stretching the phone layout. */
@@ -96,17 +101,11 @@ fun StatusStamp(
             label = if (compact) "免爬" else "不用爬楼"
             icon = null
         }
-        TriState.NO -> {
+        TriState.NO, TriState.UNKNOWN -> {
             background = status.stairContainer
             foreground = status.onStairContainer
             label = if (compact) "要爬" else "要爬楼"
             icon = painterResource(R.drawable.ic_stairs)
-        }
-        TriState.UNKNOWN -> {
-            background = status.unknownContainer
-            foreground = status.onUnknownContainer
-            label = "待确认"
-            icon = null
         }
     }
     Surface(
@@ -176,7 +175,7 @@ fun ClimbDecisionSelector(
             DecisionOption(
                 label = "要爬楼",
                 caption = "带好门禁",
-                selected = selected == TriState.NO,
+                selected = selected != TriState.YES,
                 accent = LocalLouJiStatusColors.current.stair,
                 container = LocalLouJiStatusColors.current.stairContainer,
                 onContainer = LocalLouJiStatusColors.current.onStairContainer,
@@ -185,20 +184,6 @@ fun ClimbDecisionSelector(
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     onSelect(TriState.NO)
-                },
-            )
-            DecisionOption(
-                label = "待确认",
-                caption = "下次再看",
-                selected = selected == TriState.UNKNOWN,
-                accent = LocalLouJiStatusColors.current.unknown,
-                container = LocalLouJiStatusColors.current.unknownContainer,
-                onContainer = LocalLouJiStatusColors.current.onUnknownContainer,
-                modifier = Modifier.weight(1f),
-                testTag = "decision_unknown",
-                onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onSelect(TriState.UNKNOWN)
                 },
             )
         }
@@ -693,6 +678,9 @@ fun <T> TileSegmentedSelector(
     modifier: Modifier = Modifier,
     testTagPrefix: String? = null,
     columns: Int = 0,
+    selectedContainerColor: Color? = null,
+    selectedContentColor: Color? = null,
+    selectedBorderColor: Color? = null,
 ) {
     val haptics = LocalHapticFeedback.current
     val shape = RoundedCornerShape(12.dp)
@@ -733,18 +721,22 @@ fun <T> TileSegmentedSelector(
                                 },
                             ),
                         color = if (isSelected) {
-                            MaterialTheme.colorScheme.surface
+                            selectedContainerColor ?: MaterialTheme.colorScheme.surface
                         } else {
                             Color.Transparent
                         },
                         contentColor = if (isSelected) {
-                            MaterialTheme.colorScheme.onSurface
+                            selectedContentColor ?: MaterialTheme.colorScheme.onSurface
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         shape = RoundedCornerShape(9.dp),
                         border = if (isSelected) {
-                            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                            BorderStroke(
+                                1.dp,
+                                selectedBorderColor
+                                    ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                            )
                         } else {
                             null
                         },
@@ -763,6 +755,161 @@ fun <T> TileSegmentedSelector(
                 }
                 if (columns > 0 && row.size < columns) {
                     repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact attribute row: a quiet label on the left and a small segmented capsule on the right.
+ * Kept deliberately shorter than [TileSegmentedSelector] so several attributes can share one
+ * card without the form turning into a stack of full-width buttons. At 2.0× font the label moves
+ * above the capsule so three options never collapse into ellipses.
+ */
+@Composable
+fun <T> CompactSegmentedRow(
+    label: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    testTagPrefix: String? = null,
+    selectedContainerColor: Color? = null,
+    selectedContentColor: Color? = null,
+    selectedBorderColor: Color? = null,
+) {
+    val largeFont = LocalDensity.current.fontScale >= 1.5f
+    if (largeFont) {
+        Column(modifier = modifier.fillMaxWidth().heightIn(min = 40.dp)) {
+            CompactAttributeLabel(label)
+            Spacer(Modifier.height(2.dp))
+            CompactSegmentedOptions(
+                options = options,
+                selected = selected,
+                onSelect = onSelect,
+                testTagPrefix = testTagPrefix,
+                selectedContainerColor = selectedContainerColor,
+                selectedContentColor = selectedContentColor,
+                selectedBorderColor = selectedBorderColor,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    } else {
+        Row(
+            modifier = modifier.fillMaxWidth().heightIn(min = 40.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CompactAttributeLabel(label, Modifier.widthIn(min = 68.dp))
+            Spacer(Modifier.width(10.dp))
+            CompactSegmentedOptions(
+                options = options,
+                selected = selected,
+                onSelect = onSelect,
+                testTagPrefix = testTagPrefix,
+                selectedContainerColor = selectedContainerColor,
+                selectedContentColor = selectedContentColor,
+                selectedBorderColor = selectedBorderColor,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactAttributeLabel(label: String, modifier: Modifier = Modifier) {
+    Text(
+        text = label,
+        modifier = modifier,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun <T> CompactSegmentedOptions(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    testTagPrefix: String?,
+    selectedContainerColor: Color?,
+    selectedContentColor: Color?,
+    selectedBorderColor: Color?,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = LocalHapticFeedback.current
+    Row(
+        modifier = modifier
+            .background(
+                MaterialTheme.colorScheme.surfaceVariant,
+                RoundedCornerShape(10.dp),
+            )
+            .padding(3.dp)
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        options.forEachIndexed { index, (value, text) ->
+            val isSelected = value == selected
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 34.dp)
+                    .testTag(
+                        if (testTagPrefix != null) {
+                            "${testTagPrefix}_$index"
+                        } else {
+                            "compact_${index}"
+                        },
+                    )
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.RadioButton,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onSelect(value)
+                        },
+                    ),
+                color = if (isSelected) {
+                    selectedContainerColor ?: MaterialTheme.colorScheme.surface
+                } else {
+                    Color.Transparent
+                },
+                contentColor = if (isSelected) {
+                    selectedContentColor ?: MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                shape = RoundedCornerShape(8.dp),
+                border = if (isSelected) {
+                    BorderStroke(
+                        1.dp,
+                        selectedBorderColor ?: MaterialTheme.colorScheme.outline,
+                    )
+                } else {
+                    null
+                },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isSelected) {
+                            FontWeight.SemiBold
+                        } else {
+                            FontWeight.Medium
+                        },
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -903,6 +1050,260 @@ fun InfoBanner(
                     Text(actionLabel, style = MaterialTheme.typography.labelMedium)
                 }
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Trust list + scan-first highlighting primitives (stage 2).
+// ---------------------------------------------------------------------------
+
+/** Compact white/black list marker: emerald for the whitelist, danger red otherwise. */
+@Composable
+fun TrustListBadge(
+    trustList: TrustList,
+    modifier: Modifier = Modifier,
+) {
+    val status = LocalLouJiStatusColors.current
+    val whitelisted = trustList == TrustList.WHITELIST
+    Surface(
+        modifier = modifier,
+        color = if (whitelisted) status.noStairContainer else status.dangerContainer,
+        contentColor = if (whitelisted) status.onNoStairContainer else status.onDangerContainer,
+        shape = RoundedCornerShape(7.dp),
+        border = BorderStroke(
+            1.dp,
+            if (whitelisted) {
+                status.noStair.copy(alpha = 0.35f)
+            } else {
+                status.danger.copy(alpha = 0.45f)
+            },
+        ),
+    ) {
+        Text(
+            text = if (whitelisted) "白名单" else "黑名单",
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+        )
+    }
+}
+
+/** Two-position ledger switcher; the selected side carries the semantic container color. */
+@Composable
+fun TrustListSegmentedSwitcher(
+    selected: TrustList,
+    whitelistCount: Int,
+    blacklistCount: Int,
+    onSelect: (TrustList) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(
+                MaterialTheme.colorScheme.surfaceVariant,
+                RoundedCornerShape(14.dp),
+            )
+            .padding(4.dp)
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        TrustListSwitcherOption(
+            trustList = TrustList.WHITELIST,
+            label = "白名单",
+            count = whitelistCount,
+            selected = selected == TrustList.WHITELIST,
+            onSelect = onSelect,
+            modifier = Modifier.weight(1f),
+        )
+        TrustListSwitcherOption(
+            trustList = TrustList.BLACKLIST,
+            label = "黑名单",
+            count = blacklistCount,
+            selected = selected == TrustList.BLACKLIST,
+            onSelect = onSelect,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun TrustListSwitcherOption(
+    trustList: TrustList,
+    label: String,
+    count: Int,
+    selected: Boolean,
+    onSelect: (TrustList) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val status = LocalLouJiStatusColors.current
+    val haptics = LocalHapticFeedback.current
+    val whitelisted = trustList == TrustList.WHITELIST
+    val container = if (whitelisted) status.noStairContainer else status.dangerContainer
+    val content = if (whitelisted) status.onNoStairContainer else status.onDangerContainer
+    val accent = if (whitelisted) status.noStair else status.danger
+    Surface(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .testTag("trust_tab_${trustList.name}")
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onSelect(trustList)
+                },
+            ),
+        color = if (selected) container else Color.Transparent,
+        contentColor = if (selected) content else MaterialTheme.colorScheme.onSurfaceVariant,
+        shape = RoundedCornerShape(10.dp),
+        border = if (selected) BorderStroke(1.5.dp, accent) else null,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontFeatureSettings = TabularNumbers.fontFeatureSettings,
+                ),
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** Information-blue badge that makes the building name the first thing the eye lands on. */
+@Composable
+fun HighlightedLocationBadge(
+    location: String,
+    modifier: Modifier = Modifier,
+    prominent: Boolean = false,
+) {
+    val status = LocalLouJiStatusColors.current
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = status.infoContainer,
+        contentColor = status.onInfoContainer,
+        border = BorderStroke(1.dp, status.info.copy(alpha = 0.28f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_pin),
+                contentDescription = null,
+                modifier = Modifier.size(15.dp),
+                tint = status.info,
+            )
+            Text(
+                text = location.ifBlank { "未填写" },
+                style = if (prominent) {
+                    MaterialTheme.typography.titleLarge
+                } else {
+                    MaterialTheme.typography.titleMedium
+                },
+                fontWeight = FontWeight.Bold,
+                color = status.onInfoContainer,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * Floor plate + room number. The floor badge inherits the climb decision color; the room number
+ * stays in ink so the two read as one address line. The room number shrinks with ellipsis instead
+ * of clipping at 2.0× fonts.
+ */
+@Composable
+fun HighlightedFloorRoomRow(
+    floor: String,
+    roomNo: String,
+    noStairs: TriState,
+    modifier: Modifier = Modifier,
+    prominent: Boolean = false,
+) {
+    if (floor.isBlank() && roomNo.isBlank()) {
+        Text(
+            text = "楼层 / 房号未填",
+            modifier = modifier,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
+    val status = LocalLouJiStatusColors.current
+    val floorContainer: Color
+    val floorContent: Color
+    val floorBorder: Color
+    when (noStairs) {
+        TriState.NO, TriState.UNKNOWN -> {
+            floorContainer = status.stairContainer
+            floorContent = status.onStairContainer
+            floorBorder = status.stair.copy(alpha = 0.55f)
+        }
+        TriState.YES -> {
+            floorContainer = status.noStairContainer
+            floorContent = status.onNoStairContainer
+            floorBorder = status.noStair.copy(alpha = 0.45f)
+        }
+    }
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (floor.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = floorContainer,
+                contentColor = floorContent,
+                border = BorderStroke(1.5.dp, floorBorder),
+            ) {
+                Text(
+                    text = floorDisplay(floor),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    style = (if (prominent) {
+                        MaterialTheme.typography.headlineMedium
+                    } else {
+                        MaterialTheme.typography.titleLarge
+                    }).copy(fontFeatureSettings = TabularNumbers.fontFeatureSettings),
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                )
+            }
+        }
+        if (roomNo.isNotBlank()) {
+            Text(
+                text = roomNo,
+                modifier = Modifier.weight(1f, fill = false),
+                style = (if (prominent) {
+                    MaterialTheme.typography.displaySmall
+                } else {
+                    MaterialTheme.typography.headlineSmall
+                }).copy(fontFeatureSettings = TabularNumbers.fontFeatureSettings),
+                fontWeight = FontWeight.Black,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

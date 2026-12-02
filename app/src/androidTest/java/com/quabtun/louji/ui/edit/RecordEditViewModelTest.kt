@@ -13,6 +13,8 @@ import com.quabtun.louji.data.LocalMediaStore
 import com.quabtun.louji.data.OrderTextRecognizer
 import com.quabtun.louji.data.RecordRepository
 import com.quabtun.louji.data.ShareIntake
+import com.quabtun.louji.data.ai.AiConfigStore
+import com.quabtun.louji.data.ai.AiOrderAnalyzer
 import com.quabtun.louji.data.db.LouJiDatabase
 import com.quabtun.louji.model.AttachmentCategory
 import java.io.File
@@ -50,11 +52,14 @@ class RecordEditViewModelTest {
             File(root, "thumbs"),
         )
         repository = RecordRepository(database, mediaStore)
+        val recognizer = OrderTextRecognizer(context)
+        val aiConfigStore = AiConfigStore(context)
         viewModel = RecordEditViewModel(
             repository = repository,
             mediaStore = mediaStore,
-            recognizer = OrderTextRecognizer(context),
+            recognizer = recognizer,
             shareIntake = ShareIntake(),
+            aiOrderAnalyzer = AiOrderAnalyzer(context, aiConfigStore, recognizer),
         )
     }
 

@@ -3,8 +3,8 @@ package com.quabtun.louji.ui.onboarding
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +29,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -62,21 +61,23 @@ fun OnboardingScreen(onStart: () -> Unit) {
                 .padding(top = 48.dp, bottom = 40.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .background(Color(0xFF141923), RoundedCornerShape(13.dp)),
-                    contentAlignment = Alignment.Center,
+                Surface(
+                    modifier = Modifier.size(48.dp),
+                    shape = RoundedCornerShape(13.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
-                    Image(
-                        painter = painterResource(R.drawable.ic_louji_mark),
-                        contentDescription = null,
-                        modifier = Modifier.size(width = 32.dp, height = 20.dp),
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_louji_mark),
+                            contentDescription = null,
+                            modifier = Modifier.size(32.dp),
+                        )
+                    }
                 }
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    text = "楼记",
+                    text = "用户记录表",
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Black,
                 )
@@ -106,7 +107,7 @@ fun OnboardingScreen(onStart: () -> Unit) {
             )
             PermissionRow(
                 title = "不打扰",
-                body = "楼记不发送通知、不联网上传记录，无账号、无广告。",
+                body = "用户记录表不发送通知、不联网上传记录，无账号、无广告。",
             )
 
             Spacer(Modifier.height(28.dp))

@@ -27,6 +27,7 @@ class BackupJsonTest {
             personalityNote = "打电话会接",
             remark = "门禁在左手边",
             climbNote = "客户会下楼拿",
+            trustList = "BLACKLIST",
             createdAt = 1_700_000_000_000L,
             updatedAt = 1_700_000_100_000L,
             attachments = listOf(
@@ -51,7 +52,25 @@ class BackupJsonTest {
         assertEquals("", decoded.orderNo)
         assertEquals("", decoded.climbNote)
         assertEquals("UNKNOWN", decoded.gender)
+        assertEquals("WHITELIST", decoded.trustList)
         assertTrue(decoded.attachments.isEmpty())
+    }
+
+    @Test
+    fun trustListDefaultsAndRoundTrips() {
+        val legacy = json.decodeFromString<BackupRecord>(
+            """{"location":"A","createdAt":1,"updatedAt":1,"isWarning":true}""",
+        )
+        assertEquals("WHITELIST", legacy.trustList)
+
+        val blacklisted = BackupRecord(
+            location = "B",
+            trustList = "BLACKLIST",
+            createdAt = 1L,
+            updatedAt = 2L,
+        )
+        val decoded = json.decodeFromString<BackupRecord>(json.encodeToString(blacklisted))
+        assertEquals("BLACKLIST", decoded.trustList)
     }
 
     @Test
@@ -108,6 +127,7 @@ class BackupJsonTest {
         assertTrue(decoded.archived)
         assertEquals("", decoded.phoneExt)
         assertEquals("UNKNOWN", decoded.elevatorType)
+        assertEquals("WHITELIST", decoded.trustList)
         assertEquals("OTHER", decoded.attachments.single().category)
     }
 

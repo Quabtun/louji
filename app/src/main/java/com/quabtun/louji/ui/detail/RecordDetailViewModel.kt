@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.quabtun.louji.data.DeleteUndoController
 import com.quabtun.louji.data.RecordRepository
 import com.quabtun.louji.data.db.RecordWithAttachments
+import com.quabtun.louji.model.TrustList
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -64,6 +65,11 @@ class RecordDetailViewModel(
     fun setArchived(archived: Boolean) {
         val id = recordId.value ?: return
         viewModelScope.launch { repository.setArchived(id, archived) }
+    }
+
+    fun setTrustList(trustList: TrustList) {
+        val id = recordId.value ?: return
+        viewModelScope.launch { repository.setTrustList(id, trustList) }
     }
 
     fun deleteAttachment(attachmentId: Long) {

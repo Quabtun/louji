@@ -7,6 +7,7 @@ import com.quabtun.louji.ui.building.BuildingViewModel
 import com.quabtun.louji.ui.detail.RecordDetailViewModel
 import com.quabtun.louji.ui.edit.RecordEditViewModel
 import com.quabtun.louji.ui.list.RecordListViewModel
+import com.quabtun.louji.ui.map.MapViewModel
 import com.quabtun.louji.ui.media.AnnotationViewModel
 import com.quabtun.louji.ui.media.MediaViewerViewModel
 import com.quabtun.louji.ui.media.RecordMediaViewModel
@@ -33,10 +34,14 @@ class AppViewModelFactory(private val container: AppContainer) : ViewModelProvid
                 container.mediaStore,
                 container.orderTextRecognizer,
                 container.shareIntake,
+                container.aiOrderAnalyzer,
             ) as T
 
         modelClass.isAssignableFrom(RecordDetailViewModel::class.java) ->
             RecordDetailViewModel(container.repository, container.deleteUndo) as T
+
+        modelClass.isAssignableFrom(MapViewModel::class.java) ->
+            MapViewModel(container.repository) as T
 
         modelClass.isAssignableFrom(MediaViewerViewModel::class.java) ->
             MediaViewerViewModel(container.repository) as T

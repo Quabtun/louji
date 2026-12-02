@@ -1,15 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108" role="img" aria-labelledby="louji-mono-title">
-  <title id="louji-mono-title">楼记 Android 13 主题图标（全白剪影，门洞镂空）</title>
+  <title id="louji-mono-title">用户记录表 Android 13 主题图标（纯白剪影，三行条目镂空）</title>
   <defs>
     <mask id="louji-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="108" height="108">
       <rect width="108" height="108" fill="#000000"/>
-      <g fill="#FFFFFF" transform="scale(0.10546875)">
-        <rect x="276" y="682" width="140" height="60" rx="10"/>
-        <rect x="396" y="622" width="140" height="120" rx="10"/>
-        <rect x="516" y="562" width="232" height="180" rx="12"/>
-        <rect x="516" y="282" width="232" height="305" rx="16"/>
+      <g transform="scale(0.10546875)">
+        <rect x="292" y="268" width="440" height="488" rx="68" fill="#FFFFFF"/>
+        <rect x="422" y="236" width="180" height="52" rx="26" fill="#FFFFFF"/>
+        <circle cx="378" cy="396" r="34" fill="#000000"/>
+        <rect x="442" y="376" width="224" height="40" rx="20" fill="#000000"/>
+        <circle cx="378" cy="512" r="34" fill="#000000"/>
+        <rect x="442" y="492" width="184" height="40" rx="20" fill="#000000"/>
+        <circle cx="378" cy="628" r="34" fill="#000000"/>
+        <rect x="442" y="608" width="144" height="40" rx="20" fill="#000000"/>
       </g>
-      <path fill="#000000" transform="scale(0.10546875)" d="M558,562 V396 A74,74 0 0 1 706,396 V562 Z"/>
     </mask>
   </defs>
   <rect width="108" height="108" fill="#FFFFFF" mask="url(#louji-cut)"/>

@@ -1,11 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="louji-round-title">
-  <title id="louji-round-title">楼记圆形图标</title>
-  <circle cx="512" cy="512" r="512" fill="#141923"/>
-  <g fill="#FFB800">
-    <rect x="276" y="682" width="140" height="60" rx="10"/>
-    <rect x="396" y="622" width="140" height="120" rx="10"/>
-    <rect x="516" y="562" width="232" height="180" rx="12"/>
-    <rect x="516" y="282" width="232" height="305" rx="16"/>
-  </g>
-  <path fill="#FFFFFF" d="M558,562 V396 A74,74 0 0 1 706,396 V562 Z"/>
+  <title id="louji-round-title">用户记录表圆形图标</title>
+  <circle cx="512" cy="512" r="512" fill="#F8FAFC"/>
+  <rect x="292" y="268" width="440" height="488" rx="68" fill="#141923"/>
+  <rect x="422" y="236" width="180" height="52" rx="26" fill="#334155"/>
+  <circle cx="378" cy="396" r="34" fill="#059669"/>
+  <rect x="442" y="376" width="224" height="40" rx="20" fill="#FFFFFF"/>
+  <circle cx="378" cy="512" r="34" fill="#DC2626"/>
+  <rect x="442" y="492" width="184" height="40" rx="20" fill="#CBD5E1"/>
+  <circle cx="378" cy="628" r="34" fill="#2563EB"/>
+  <rect x="442" y="608" width="144" height="40" rx="20" fill="#94A3B8"/>
 </svg>

@@ -1,7 +1,6 @@
 package com.quabtun.louji.util
 
 import com.quabtun.louji.model.DeliveryMethod
-import com.quabtun.louji.model.deliveryLabel
 import com.quabtun.louji.model.Gender
 
 data class ParsedOrder(
@@ -20,16 +19,13 @@ data class ParsedOrder(
             floor == null && roomNo == null && gender == null && deliveryMethod == null
 
     fun labels(): List<String> = buildList {
+        // Only the fields the simplified form actually shows; order number, extension and
+        // delivery preference stay parsed for compatibility but never surface as noise.
         if (location != null) add("位置")
-        if (orderNo != null) add("订单号")
         if (phoneTail != null) add("尾号")
-        if (phoneExt != null) add("分机号")
         if (floor != null) add("楼层")
         if (roomNo != null) add("房号")
         if (gender != null) add("性别")
-        if (deliveryMethod != null && deliveryMethod != DeliveryMethod.UNKNOWN) {
-            add(deliveryMethod.deliveryLabel())
-        }
     }
 
     /** Fills values missing here from a second parse (shared text + OCR of the same order). */
@@ -48,15 +44,10 @@ data class ParsedOrder(
 
     fun summary(): String = buildList {
         location?.let { add("位置：$it") }
-        orderNo?.let { add("订单号：$it") }
         phoneTail?.let { add("尾号：$it") }
-        phoneExt?.let { add("分机号：$it") }
         floor?.let { add("楼层：$it") }
         roomNo?.let { add("房号：$it") }
         gender?.let { add("性别：${it.label()}") }
-        deliveryMethod?.takeIf { it != DeliveryMethod.UNKNOWN }?.let {
-            add("交付方式：${it.deliveryLabel()}")
-        }
         remarkHint?.let { add("建议备注：$it") }
     }.joinToString("\n")
 }
@@ -297,15 +288,8 @@ object ClipboardOrderParser {
             rest = rest.replace(Regex("""\s+"""), " ").trim().trim('，', ',', '。', '；', ';')
         }
 
-        // 5) derive floor from a 3-4 digit room number (1804 → 18F, 702 → 7F)
-        val roomValue = room
-        if (floor == null && roomValue != null) {
-            val digits = Regex("""\d{3,4}""").find(roomValue)?.value
-            if (digits != null && digits.length >= 3) {
-                val derived = digits.dropLast(2).toIntOrNull()
-                if (derived != null && derived in 1..99) floor = derived.toString()
-            }
-        }
+        // 5) derive the floor from the leading digit of the room number (1804 → 1, 501 → 5)
+        if (floor == null) floor = deriveFloorFromRoom(room)
 
         val location = rest.takeIf { it.length in 1..60 }
         return AddressParts(location = location, floor = floor, roomNo = room)
@@ -360,12 +344,11 @@ object ClipboardOrderParser {
             ?: roomDashed.find(text)?.groupValues?.getOrNull(1)
             ?: roomSuffix.find(text)?.groupValues?.getOrNull(1)
 
-    /** 1804 → 18, 702 → 7, 501 → 5. */
-    private fun deriveFloor(room: String?): String? {
-        val digits = room?.let { Regex("""\d{3,4}""").find(it)?.value } ?: return null
-        val derived = digits.dropLast(2).toIntOrNull() ?: return null
-        return derived.takeIf { it in 1..99 }?.toString()
-    }
+    /** 1804 → 1, 302 → 3, A502 → 5, 2-301 → 2; a room without digits derives nothing. */
+    fun deriveFloorFromRoom(room: String?): String? =
+        room?.firstOrNull { it.isDigit() }?.toString()
+
+    private fun deriveFloor(room: String?): String? = deriveFloorFromRoom(room)
 
     private fun parseGender(text: String): Gender? = when {
         maleWords.containsMatchIn(text) -> Gender.MALE

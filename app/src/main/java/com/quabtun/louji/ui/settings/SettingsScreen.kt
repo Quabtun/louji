@@ -1,9 +1,6 @@
 package com.quabtun.louji.ui.settings
 
-import android.app.Activity
-import android.app.KeyguardManager
 import android.net.Uri
-import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -28,7 +25,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -54,12 +50,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -72,7 +66,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.quabtun.louji.R
 import com.quabtun.louji.data.ImportMode
 import com.quabtun.louji.model.ThemeMode
-import com.quabtun.louji.ui.components.ConfirmDialog
 import com.quabtun.louji.ui.components.SectionHeader
 import com.quabtun.louji.ui.update.UpdateUiState
 import com.quabtun.louji.ui.update.UpdateViewModel
@@ -87,23 +80,23 @@ fun SettingsScreen(
     updateViewModel: UpdateViewModel,
     onBack: (() -> Unit)?,
     onOpenGitHub: () -> Unit,
+    onOpenTrash: () -> Unit = {},
+    onOpenRecord: (Long) -> Unit = {},
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val storage by viewModel.storage.collectAsStateWithLifecycle()
     val backup by viewModel.backup.collectAsStateWithLifecycle()
     val updateState by updateViewModel.state.collectAsStateWithLifecycle()
-    val duplicates by viewModel.duplicates.collectAsStateWithLifecycle()
+    val trashedCount by viewModel.trashedCount.collectAsStateWithLifecycle()
+    val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
+    val aiTestState by viewModel.aiTestState.collectAsStateWithLifecycle()
+    val aiIngestState by viewModel.aiIngestState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
-    var lockDesired by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
-    var showAdvancedTools by remember { mutableStateOf(false) }
-    var showClearDialog by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
-    var showCsvDialog by remember { mutableStateOf(false) }
-    var csvDesensitised by remember { mutableStateOf(false) }
+    var showAiConfig by remember { mutableStateOf(false) }
+    var showAiIngest by remember { mutableStateOf(false) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     var showExportPasswordDialog by remember { mutableStateOf(false) }
     var exportPassword by remember { mutableStateOf("") }
@@ -118,43 +111,6 @@ fun SettingsScreen(
         if (uri != null) {
             importPassword = ""
             pendingImportUri = uri
-        }
-    }
-    val diagnosticsLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/plain"),
-    ) { uri ->
-        uri?.let(viewModel::exportDiagnostics)
-    }
-    val csvLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/csv"),
-    ) { uri ->
-        uri?.let { viewModel.exportCsv(it, csvDesensitised) }
-    }
-    val lockConfirmLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) viewModel.setAppLockEnabled(lockDesired)
-    }
-
-    @Suppress("DEPRECATION")
-    fun toggleAppLock() {
-        val keyguard = context.getSystemService(KeyguardManager::class.java)
-        if (keyguard == null || !keyguard.isKeyguardSecure) {
-            scope.launch { snackbarHostState.showSnackbar("请先在系统设置中开启锁屏密码或指纹") }
-            return
-        }
-        lockDesired = !settings.appLockEnabled
-        val title = if (lockDesired) "开启应用锁" else "关闭应用锁"
-        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            keyguard.createConfirmDeviceCredentialIntent(title, "请验证系统锁屏以继续")
-        } else {
-            @Suppress("DEPRECATION")
-            keyguard.createConfirmDeviceCredentialIntent(title, null)
-        }
-        if (intent != null) {
-            runCatching { lockConfirmLauncher.launch(intent) }.onFailure {
-                scope.launch { snackbarHostState.showSnackbar("无法启动系统验证，请重试") }
-            }
         }
     }
 
@@ -216,91 +172,21 @@ fun SettingsScreen(
                 }
 
                 Spacer(Modifier.height(20.dp))
-                SectionHeader("功能定制（简化与高级功能）")
-                Spacer(Modifier.height(10.dp))
-                SettingsCard {
-                    FunctionSwitchRow(
-                        title = "楼栋库页签",
-                        subtitle = "底部多一个「楼栋库」入口，随时查攻略",
-                        checked = settings.showBuildingTab,
-                        onChecked = viewModel::setShowBuildingTab,
-                        tag = "feature_building_tab",
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    FunctionSwitchRow(
-                        title = "洞察统计页签",
-                        subtitle = "底部多一个「洞察」入口，看免爬率与爬楼榜",
-                        checked = settings.showInsightsTab,
-                        onChecked = viewModel::setShowInsightsTab,
-                        tag = "feature_insights_tab",
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    FunctionSwitchRow(
-                        title = "首页秒存条",
-                        subtitle = "关闭后隐藏「截屏秒存 / 粘贴秒存」方块",
-                        checked = settings.showQuickSaveBar,
-                        onChecked = viewModel::setShowQuickSaveBar,
-                        tag = "feature_quick_save_bar",
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    FunctionSwitchRow(
-                        title = "多选 / 归档 / 滑动操作",
-                        subtitle = "顶栏多选、卡片左右滑和已归档 / 回收站视图",
-                        checked = settings.enableBatchAndArchive,
-                        onChecked = viewModel::setEnableBatchAndArchive,
-                        tag = "feature_batch_archive",
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    FunctionSwitchRow(
-                        title = "建单完整字段",
-                        subtitle = "性别、交付偏好、性格标签、雷区、订单号等",
-                        checked = settings.enableFullFormFields,
-                        onChecked = viewModel::setEnableFullFormFields,
-                        tag = "feature_full_form",
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    FunctionSwitchRow(
-                        title = "媒体专业工具",
-                        subtitle = "录像、图片涂鸦标注和附件分类",
-                        checked = settings.enableMediaProTools,
-                        onChecked = viewModel::setEnableMediaProTools,
-                        tag = "feature_media_pro",
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    FunctionSwitchRow(
-                        title = "详情显示未填写项",
-                        subtitle = "关闭后详情只看已填的信息，更紧凑",
-                        checked = settings.showEmptyDetailFields,
-                        onChecked = viewModel::setShowEmptyDetailFields,
-                        tag = "feature_empty_detail",
-                    )
-                }
-
-                Spacer(Modifier.height(20.dp))
-                SectionHeader("隐私安全")
-                Spacer(Modifier.height(10.dp))
-                SettingsCard {
-                    ListItem(
-                        headlineContent = { Text("应用锁") },
-                        supportingContent = { Text("离开应用后自动锁定，需系统锁屏密码或指纹") },
-                        trailingContent = {
-                            Switch(
-                                checked = settings.appLockEnabled,
-                                onCheckedChange = { toggleAppLock() },
-                                modifier = Modifier.testTag("app_lock_switch"),
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    checkedTrackColor = MaterialTheme.colorScheme.primaryContainer,
-                                    checkedBorderColor = MaterialTheme.colorScheme.primary,
-                                ),
-                            )
-                        },
-                    )
-                }
-                Spacer(Modifier.height(20.dp))
                 SectionHeader("数据备份与恢复")
                 Spacer(Modifier.height(10.dp))
                 SettingsCard {
+                    SettingsRow(
+                        title = "回收站",
+                        subtitle = if (trashedCount > 0) {
+                            "共 $trashedCount 条已删除记录 · 7 天后自动彻底删除"
+                        } else {
+                            "回收站为空 · 删除的记录保留 7 天"
+                        },
+                        icon = R.drawable.ic_delete,
+                        modifier = Modifier.testTag("settings_open_trash"),
+                        onClick = onOpenTrash,
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     ListItem(
                         headlineContent = { Text("每周备份提醒") },
                         supportingContent = { Text("超过一周未导出备份时，启动后提醒一次") },
@@ -338,13 +224,27 @@ fun SettingsScreen(
                 }
 
                 Spacer(Modifier.height(20.dp))
+                AiSettingsSection(
+                    config = aiConfig,
+                    onEnabledChange = viewModel::setAiEnabled,
+                    onOpenConfig = {
+                        viewModel.resetAiTestState()
+                        showAiConfig = true
+                    },
+                    onOpenIngest = {
+                        viewModel.dismissAiIngest()
+                        showAiIngest = true
+                    },
+                )
+
+                Spacer(Modifier.height(20.dp))
                 SectionHeader("效率工具")
                 Spacer(Modifier.height(10.dp))
                 SettingsCard {
                     ListItem(
                         headlineContent = { Text("识图 / 粘贴后自动保存") },
                         supportingContent = {
-                            Text("首页秒存与系统分享直接入库；关闭后先填入表单确认")
+                            Text("系统分享直接入库；关闭后先填入表单确认")
                         },
                         trailingContent = {
                             Switch(
@@ -368,67 +268,6 @@ fun SettingsScreen(
                         icon = R.drawable.ic_gallery,
                         onClick = { viewModel.refreshStorage() },
                     )
-                }
-
-                Spacer(Modifier.height(20.dp))
-                SectionHeader("高级工具与数据维护（默认折叠）")
-                Spacer(Modifier.height(10.dp))
-                SettingsCard {
-                    SettingsRow(
-                        title = if (showAdvancedTools) "收起高级工具" else "展开高级工具",
-                        subtitle = if (showAdvancedTools) {
-                            "合并重复、CSV、清理媒体、日志、清库"
-                        } else {
-                            "低频维护操作都收纳在这里"
-                        },
-                        icon = R.drawable.ic_merge,
-                        modifier = Modifier.testTag("advanced_tools_toggle"),
-                        onClick = { showAdvancedTools = !showAdvancedTools },
-                    )
-                    if (showAdvancedTools) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        SettingsRow(
-                            title = "合并重复记录",
-                            subtitle = "把同一位置、同一订单的重复记录合成一条",
-                            icon = R.drawable.ic_merge,
-                            modifier = Modifier.testTag("settings_merge"),
-                            onClick = { viewModel.checkDuplicates() },
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        SettingsRow(
-                            title = "导出 CSV 台账",
-                            subtitle = "Excel 可直接打开；可选隐私脱敏导出",
-                            icon = R.drawable.ic_chart,
-                            onClick = { showCsvDialog = true },
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        SettingsRow(
-                            title = "清理无关媒体",
-                            subtitle = "删除没有记录或楼栋封面引用的缓存图片/视频",
-                            icon = R.drawable.ic_gallery,
-                            modifier = Modifier.testTag("settings_clean_media"),
-                            onClick = { viewModel.cleanOrphans() },
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        SettingsRow(
-                            title = "导出诊断日志",
-                            subtitle = "本地脱敏运行日志，不含客户信息",
-                            icon = R.drawable.ic_info,
-                            onClick = {
-                                diagnosticsLauncher.launch(
-                                    "louji-diagnostics-${System.currentTimeMillis()}.txt",
-                                )
-                            },
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        SettingsRow(
-                            title = "清除所有记录",
-                            subtitle = "删除本机全部记录和附件，无法恢复",
-                            icon = R.drawable.ic_delete,
-                            danger = true,
-                            onClick = { showClearDialog = true },
-                        )
-                    }
                 }
 
                 Spacer(Modifier.height(20.dp))
@@ -530,7 +369,7 @@ fun SettingsScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     SettingsRow(
                         title = "隐私说明",
-                        subtitle = "记录只存本机；联网用于更新和可选定位",
+                        subtitle = "记录只存本机；联网用于更新、地图与可选 AI 分析",
                         icon = R.drawable.ic_info,
                         onClick = { showPrivacyDialog = true },
                     )
@@ -538,17 +377,59 @@ fun SettingsScreen(
 
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    text = "楼记 v${updateViewModel.currentVersion}",
+                    text = "用户记录表 v${updateViewModel.currentVersion}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = "为骑手做的私人爬楼台账。",
+                    text = "为骑手做的私人用户记录表。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
+    }
+
+    if (showAiConfig) {
+        AiConfigSheet(
+            config = aiConfig,
+            testState = aiTestState,
+            onDismiss = {
+                showAiConfig = false
+                viewModel.resetAiTestState()
+            },
+            onResetTest = viewModel::resetAiTestState,
+            onTest = viewModel::testAiConnection,
+            onClearKey = viewModel::clearAiApiKey,
+            onSave = { providerId, baseUrl, model, supportsVision, apiKey, onResult ->
+                viewModel.saveAiConfig(
+                    providerId = providerId,
+                    baseUrl = baseUrl,
+                    model = model,
+                    supportsVision = supportsVision,
+                    newApiKey = apiKey,
+                    onResult = onResult,
+                )
+            },
+        )
+    }
+
+    if (showAiIngest) {
+        AiQuickIngestSheet(
+            config = aiConfig,
+            state = aiIngestState,
+            onDismiss = {
+                showAiIngest = false
+                viewModel.dismissAiIngest()
+            },
+            onIngest = viewModel::runAiQuickIngest,
+            onViewRecord = { recordId ->
+                showAiIngest = false
+                viewModel.dismissAiIngest()
+                onOpenRecord(recordId)
+            },
+            onResetResult = viewModel::dismissAiIngest,
+        )
     }
 
     if (showThemeDialog) {
@@ -586,37 +467,6 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = { showThemeDialog = false }) { Text("完成") }
             },
-        )
-    }
-
-    if (showCsvDialog) {
-        AlertDialog(
-            onDismissRequest = { showCsvDialog = false },
-            title = { Text("导出 CSV 台账") },
-            text = {
-                Column {
-                    Text("用 Excel / WPS 可直接打开。")
-                    Spacer(Modifier.height(10.dp))
-                    TextButton(
-                        onClick = {
-                            showCsvDialog = false
-                            csvDesensitised = false
-                            csvLauncher.launch("louji-${System.currentTimeMillis()}.csv")
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("完整导出") }
-                    TextButton(
-                        onClick = {
-                            showCsvDialog = false
-                            csvDesensitised = true
-                            csvLauncher.launch("louji-safe-${System.currentTimeMillis()}.csv")
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("隐私脱敏导出（隐藏订单号与尾号前两位）") }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { showCsvDialog = false }) { Text("取消") } },
         )
     }
 
@@ -672,7 +522,10 @@ fun SettingsScreen(
             title = { Text("导出备份") },
             text = {
                 Column {
-                    Text("留空则导出明文 zip；填写密码则用 AES-256 加密，导入时需输入相同密码。")
+                    Text(
+                        "留空则导出明文 zip；填写密码则用 AES-256 加密，导入时需输入相同密码。" +
+                            "备份包含本地客户记录与图片，强烈建议设置密码使用 AES-256 加密，勿明文上传公共网盘。",
+                    )
                     Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
                         value = exportPassword,
@@ -735,64 +588,20 @@ fun SettingsScreen(
         )
     }
 
-    duplicates?.let { groups ->
-        AlertDialog(
-            onDismissRequest = { viewModel.dismissDuplicates() },
-            title = { Text("重复记录") },
-            text = {
-                Column {
-                    if (groups.isEmpty()) {
-                        Text("没有发现重复记录。")
-                    } else {
-                        Text("发现 ${groups.size} 组重复，合并后保留信息最全的一条，其余移入回收站：")
-                        Spacer(Modifier.height(8.dp))
-                        groups.take(6).forEach { group ->
-                            val item = group.first().record
-                            Text(
-                                "· ${item.location}（${group.size} 条）",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                if (groups.isNotEmpty()) {
-                    TextButton(
-                        onClick = { viewModel.mergeDuplicates() },
-                        modifier = Modifier.testTag("merge_duplicates"),
-                    ) { Text("合并") }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.dismissDuplicates() }) { Text("关闭") }
-            },
-        )
-    }
-
-    if (showClearDialog) {
-        ConfirmDialog(
-            title = "清除所有记录？",
-            text = "本机全部记录、照片和视频都会被删除，且无法恢复。建议先导出备份。",
-            confirmLabel = "全部清除",
-            destructive = true,
-            onConfirm = {
-                showClearDialog = false
-                viewModel.clearAllData()
-            },
-            onDismiss = { showClearDialog = false },
-        )
-    }
-
     if (showPrivacyDialog) {
         AlertDialog(
             onDismissRequest = { showPrivacyDialog = false },
             title = { Text("隐私说明") },
             text = {
                 Text(
-                    "楼记不要求登录，记录、截图、照片和视频都保存在本机应用私有目录。" +
-                        "联网只用于访问 GitHub 检查新版本；点「使用当前位置」时，系统定位或地理编码服务可能会把坐标用于解析地址。" +
-                        "除此之外不上传任何记录。导出的备份和 CSV 包含客户信息，请自行妥善保管。",
+                    "用户记录表不要求登录，所有客户记录、截图、照片、视频均只保存在本机应用私有目录。" +
+                        "联网只用于访问 GitHub 检查新版本；「地图」页与「使用当前位置」定位由高德地图服务提供，" +
+                        "定位或逆地理编码时会把坐标用于解析地址或展示地图。" +
+                        "开启可选 AI 分析时，截图仅在本机离线 OCR、不上传原图，且外发文本会强制在本地脱敏" +
+                        "手机号、姓名、完整订单号、证件、密码与密钥，手机尾号仅在本机提取回填；" +
+                        "地图搜索含尾号/房号/备注等隐私词时仅在本地筛选，不发送给高德。" +
+                        "API Key 由 Android Keystore 加密保存在本机。" +
+                        "导出的备份包含客户信息，请自行妥善保管。",
                 )
             },
             confirmButton = {
@@ -803,7 +612,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsCard(content: @Composable () -> Unit) {
+internal fun SettingsCard(content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -822,7 +631,7 @@ private fun SettingsCard(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun SettingsRow(
+internal fun SettingsRow(
     title: String,
     subtitle: String,
     icon: Int? = null,
@@ -862,7 +671,7 @@ private fun SettingsRow(
 
 /** One feature-visibility toggle with a plain-language explanation. */
 @Composable
-private fun FunctionSwitchRow(
+internal fun FunctionSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,

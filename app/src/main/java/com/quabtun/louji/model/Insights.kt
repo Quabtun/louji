@@ -64,10 +64,6 @@ object ClimbReasons {
         "放外卖柜",
         "放保安亭",
     )
-    val uncertain = listOf(
-        "先去楼下看看",
-        "电话确认再定",
-    )
 }
 
 /** Aggregated per-building counts used by the building wiki and leaderboards. */

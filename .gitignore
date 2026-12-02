@@ -38,3 +38,7 @@ docs/test-report/screens/*.png
 
 # ZCode session state
 .zcode/
+
+# graphify scan artifacts
+graphify-out/
+app/graphify-out/

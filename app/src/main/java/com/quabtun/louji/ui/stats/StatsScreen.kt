@@ -72,7 +72,6 @@ private fun startOfTodayMillis(): Long = java.util.Calendar.getInstance().apply 
 @Composable
 fun StatsScreen(
     viewModel: StatsViewModel,
-    onOpenBuilding: (String) -> Unit,
 ) {
     val data by viewModel.data.collectAsStateWithLifecycle()
     val rankings by viewModel.rankings.collectAsStateWithLifecycle()
@@ -181,7 +180,7 @@ fun StatsScreen(
                     )
                 } else {
                     list.forEachIndexed { index, rank ->
-                        RankRow(index = index, rank = rank, onClick = { onOpenBuilding(rank.location) })
+                        RankRow(index = index, rank = rank)
                         Spacer(Modifier.height(8.dp))
                     }
                 }
@@ -292,10 +291,11 @@ private fun DonutCard(data: StatsData) {
     val status = LocalLouJiStatusColors.current
     val decision = data.decision
     val total = maxOf(decision.total, 1)
+    // Legacy UNKNOWN rows are part of "stairs" in the new default, so merge them into one slice.
+    val stairsCount = decision.stairs + decision.unknown
     val slices = listOf(
         decision.noStairs to status.noStair,
-        decision.stairs to status.stair,
-        decision.unknown to status.unknown,
+        stairsCount to status.stair,
     )
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -346,8 +346,7 @@ private fun DonutCard(data: StatsData) {
             Spacer(Modifier.width(18.dp))
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Legend(status.noStair, "免爬", decision.noStairs, decision.total)
-                Legend(status.stair, "要爬楼", decision.stairs, decision.total)
-                Legend(status.unknown, "待确认", decision.unknown, decision.total)
+                Legend(status.stair, "要爬楼", stairsCount, decision.total)
             }
         }
     }
@@ -579,10 +578,10 @@ private fun HeatmapCard(buckets: List<DayBucket>) {
 }
 
 @Composable
-private fun RankRow(index: Int, rank: BuildingRank, onClick: () -> Unit) {
+private fun RankRow(index: Int, rank: BuildingRank) {
     val status = LocalLouJiStatusColors.current
     Surface(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

@@ -1,12 +1,38 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="28dp"
-    android:height="17.6dp"
-    android:viewportWidth="680"
-    android:viewportHeight="428">
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 与 launcher 母版同一套图形；浅色底板保证深色 Surface 上也能看清深墨表单。 -->
     <path
-        android:fillColor="#FFB800"
-        android:pathData="M0,428 H680 V0 H280 V156 H140 V300 H0 Z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M400,428 V164 A80,80 0 0 1 560,164 V428 Z" />
+        android:fillColor="#FFF8FAFC"
+        android:pathData="M24,0 H84 A24,24 0 0 1 108,24 V84 A24,24 0 0 1 84,108 H24 A24,24 0 0 1 0,84 V24 A24,24 0 0 1 24,0 Z" />
+    <group
+        android:scaleX="0.10546875"
+        android:scaleY="0.10546875">
+        <path
+            android:fillColor="#FF141923"
+            android:pathData="M360,268 H664 A68,68 0 0 1 732,336 V688 A68,68 0 0 1 664,756 H360 A68,68 0 0 1 292,688 V336 A68,68 0 0 1 360,268 Z" />
+        <path
+            android:fillColor="#FF334155"
+            android:pathData="M448,236 H576 A26,26 0 0 1 602,262 A26,26 0 0 1 576,288 H448 A26,26 0 0 1 422,262 A26,26 0 0 1 448,236 Z" />
+        <path
+            android:fillColor="#FF059669"
+            android:pathData="M378,362 a34,34 0 1 0 0,68 a34,34 0 1 0 0,-68 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M462,376 H646 A20,20 0 0 1 666,396 A20,20 0 0 1 646,416 H462 A20,20 0 0 1 442,396 A20,20 0 0 1 462,376 Z" />
+        <path
+            android:fillColor="#FFDC2626"
+            android:pathData="M378,478 a34,34 0 1 0 0,68 a34,34 0 1 0 0,-68 Z" />
+        <path
+            android:fillColor="#FFCBD5E1"
+            android:pathData="M462,492 H606 A20,20 0 0 1 626,512 A20,20 0 0 1 606,532 H462 A20,20 0 0 1 442,512 A20,20 0 0 1 462,492 Z" />
+        <path
+            android:fillColor="#FF2563EB"
+            android:pathData="M378,594 a34,34 0 1 0 0,68 a34,34 0 1 0 0,-68 Z" />
+        <path
+            android:fillColor="#FF94A3B8"
+            android:pathData="M462,608 H566 A20,20 0 0 1 586,628 A20,20 0 0 1 566,648 H462 A20,20 0 0 1 442,628 A20,20 0 0 1 462,608 Z" />
+    </group>
 </vector>

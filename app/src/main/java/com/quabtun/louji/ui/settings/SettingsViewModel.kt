@@ -7,8 +7,19 @@ import com.quabtun.louji.AppContainer
 import com.quabtun.louji.data.AppSettings
 import com.quabtun.louji.data.ImportMode
 import com.quabtun.louji.data.LocalMediaStore
+import com.quabtun.louji.data.OrderAutoSaver
+import com.quabtun.louji.data.ai.AiAnalyzeOutcome
+import com.quabtun.louji.data.ai.AiIngestUiState
+import com.quabtun.louji.data.ai.AiLlmConfig
+import com.quabtun.louji.data.ai.AiTestResult
+import com.quabtun.louji.data.ai.AiTestUiState
+import com.quabtun.louji.data.ai.AiUrlValidator
 import com.quabtun.louji.data.db.RecordWithAttachments
+import com.quabtun.louji.model.AttachmentCategory
+import com.quabtun.louji.model.MediaDraft
 import com.quabtun.louji.model.ThemeMode
+import com.quabtun.louji.model.TrustList
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -16,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class BackupUiState(
     val running: Boolean = false,
@@ -36,6 +48,21 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _duplicates = MutableStateFlow<List<List<RecordWithAttachments>>?>(null)
     val duplicates: StateFlow<List<List<RecordWithAttachments>>?> = _duplicates.asStateFlow()
+
+    val trashedCount: StateFlow<Int> = container.repository.observeTrashedCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    val aiConfig: StateFlow<AiLlmConfig> = container.aiConfigStore.config
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AiLlmConfig())
+
+    private val _aiTest = MutableStateFlow<AiTestUiState>(AiTestUiState.Idle)
+    val aiTestState: StateFlow<AiTestUiState> = _aiTest.asStateFlow()
+
+    private val _aiIngest = MutableStateFlow<AiIngestUiState>(AiIngestUiState.Idle)
+    val aiIngestState: StateFlow<AiIngestUiState> = _aiIngest.asStateFlow()
+
+    private var aiTestJob: Job? = null
+    private var aiIngestJob: Job? = null
 
     /** Running export/import, so the progress sheet can offer cancel. */
     private var backupJob: Job? = null
@@ -73,20 +100,12 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { container.settings.setAutoCheckUpdates(enabled) }
     }
 
-    fun setAppLockEnabled(enabled: Boolean) {
-        viewModelScope.launch { container.settings.setAppLockEnabled(enabled) }
-    }
-
     fun setBackupReminderEnabled(enabled: Boolean) {
         viewModelScope.launch { container.settings.setBackupReminderEnabled(enabled) }
     }
 
     fun setAutoSaveOrders(enabled: Boolean) {
         viewModelScope.launch { container.settings.setAutoSaveOrders(enabled) }
-    }
-
-    fun setShowBuildingTab(enabled: Boolean) {
-        viewModelScope.launch { container.settings.setShowBuildingTab(enabled) }
     }
 
     fun setShowInsightsTab(enabled: Boolean) {
@@ -101,16 +120,184 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { container.settings.setEnableBatchAndArchive(enabled) }
     }
 
-    fun setEnableFullFormFields(enabled: Boolean) {
-        viewModelScope.launch { container.settings.setEnableFullFormFields(enabled) }
-    }
-
     fun setEnableMediaProTools(enabled: Boolean) {
         viewModelScope.launch { container.settings.setEnableMediaProTools(enabled) }
     }
 
     fun setShowEmptyDetailFields(enabled: Boolean) {
         viewModelScope.launch { container.settings.setShowEmptyDetailFields(enabled) }
+    }
+
+    fun setAiEnabled(enabled: Boolean) {
+        viewModelScope.launch { container.aiConfigStore.setEnabled(enabled) }
+    }
+
+    fun saveAiConfig(
+        providerId: String,
+        baseUrl: String,
+        model: String,
+        supportsVision: Boolean,
+        newApiKey: String?,
+        onResult: (Boolean, String?) -> Unit = { _, _ -> },
+    ) {
+        val urlError = AiUrlValidator.validateBaseUrl(baseUrl)
+        if (urlError != null) {
+            onResult(false, urlError)
+            return
+        }
+        if (model.isBlank()) {
+            onResult(false, "请填写模型名称")
+            return
+        }
+        viewModelScope.launch {
+            val result = container.aiConfigStore.saveConfig(
+                enabled = aiConfig.value.enabled,
+                providerId = providerId,
+                baseUrl = baseUrl,
+                model = model,
+                supportsVision = supportsVision,
+                newApiKey = newApiKey,
+            )
+            result.fold(
+                onSuccess = { onResult(true, null) },
+                onFailure = {
+                    onResult(false, "配置保存失败：API Key 加密未完成，原有密钥未改动")
+                },
+            )
+        }
+    }
+
+    fun clearAiApiKey() {
+        viewModelScope.launch {
+            container.aiConfigStore.clearApiKey()
+            _aiTest.value = AiTestUiState.Idle
+        }
+    }
+
+    fun testAiConnection(baseUrl: String, model: String, inputApiKey: String?) {
+        if (_aiTest.value is AiTestUiState.Testing) return
+        val urlError = AiUrlValidator.validateBaseUrl(baseUrl)
+        if (urlError != null) {
+            _aiTest.value = AiTestUiState.Failure(urlError)
+            return
+        }
+        aiTestJob?.cancel()
+        _aiTest.value = AiTestUiState.Testing
+        aiTestJob = viewModelScope.launch {
+            val apiKey = withContext(Dispatchers.IO) {
+                inputApiKey?.takeIf { it.isNotBlank() }
+                    ?: container.aiConfigStore.readApiKey()
+            }
+            if (apiKey.isNullOrBlank()) {
+                _aiTest.value = AiTestUiState.Failure("请填写 API Key")
+                return@launch
+            }
+            when (val result = container.aiOrderAnalyzer.testConnection(baseUrl, model, apiKey)) {
+                is AiTestResult.Success ->
+                    _aiTest.value = AiTestUiState.Success(result.latencyMs)
+                is AiTestResult.Failure ->
+                    _aiTest.value = AiTestUiState.Failure(result.message)
+            }
+        }
+    }
+
+    fun resetAiTestState() {
+        aiTestJob?.cancel()
+        aiTestJob = null
+        _aiTest.value = AiTestUiState.Idle
+    }
+
+    fun runAiQuickIngest(text: String, imageUri: Uri?, trustList: TrustList) {
+        if (_aiIngest.value is AiIngestUiState.Analyzing) return
+        if (text.isBlank() && imageUri == null) {
+            _aiIngest.value = AiIngestUiState.Failed("请先粘贴文字或选择一张图片")
+            return
+        }
+        _aiIngest.value = AiIngestUiState.Analyzing
+        aiIngestJob?.cancel()
+        aiIngestJob = viewModelScope.launch {
+            val outcome = try {
+                container.aiOrderAnalyzer.analyze(text, imageUri, trustList)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                AiAnalyzeOutcome.Failed("AI 分析失败，请稍后重试")
+            }
+            when (outcome) {
+                AiAnalyzeOutcome.NotConfigured -> {
+                    _aiIngest.value = AiIngestUiState.Failed(
+                        "请先在「AI 大模型配置」中启用并保存 API Key",
+                    )
+                }
+                is AiAnalyzeOutcome.Failed -> {
+                    _aiIngest.value = AiIngestUiState.Failed(outcome.reason)
+                }
+                is AiAnalyzeOutcome.Success -> {
+                    val draft = outcome.extracted.toRecordDraft(trustList).let { record ->
+                        record.copy(
+                            // The rider's explicit ledger choice wins for quick ingest.
+                            trustList = trustList,
+                            location = record.location.ifBlank {
+                                OrderAutoSaver.UNKNOWN_LOCATION
+                            },
+                        )
+                    }
+                    val duplicate = runCatching {
+                        container.repository.findDuplicateRecord(draft)
+                    }.getOrNull()
+                    if (duplicate != null) {
+                        _aiIngest.value = AiIngestUiState.DuplicateFound(
+                            recordId = duplicate.id,
+                            label = recordLabel(
+                                duplicate.location,
+                                duplicate.floor,
+                                duplicate.roomNo,
+                            ),
+                        )
+                        return@launch
+                    }
+                    var media: MediaDraft? = null
+                    var imageWarning: String? = null
+                    if (imageUri != null) {
+                        media = runCatching { container.mediaStore.importFromUri(imageUri) }
+                            .getOrNull()
+                            ?.copy(category = AttachmentCategory.ORDER_SCREENSHOT)
+                        if (media == null) {
+                            imageWarning = "图片未能读取，记录仅保存了文字"
+                        }
+                    }
+                    try {
+                        val id = container.repository.save(
+                            draft = draft,
+                            recordId = null,
+                            pendingMedia = listOfNotNull(media),
+                            syncBuildingProfile = false,
+                            syncProfile = false,
+                        )
+                        _aiIngest.value = AiIngestUiState.Saved(
+                            recordId = id,
+                            label = recordLabel(draft.location, draft.floor, draft.roomNo),
+                            warning = imageWarning,
+                        )
+                    } catch (error: Throwable) {
+                        media?.let(container.mediaStore::deleteDraft)
+                        _aiIngest.value = AiIngestUiState.Failed("保存失败，请稍后重试")
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissAiIngest() {
+        aiIngestJob?.cancel()
+        aiIngestJob = null
+        _aiIngest.value = AiIngestUiState.Idle
+    }
+
+    private fun recordLabel(location: String, floor: String, roomNo: String): String = buildString {
+        append(location)
+        val place = listOf(floor, roomNo).filter { it.isNotBlank() }.joinToString("-")
+        if (place.isNotBlank()) append(" · ").append(place)
     }
 
     fun refreshStorage() {

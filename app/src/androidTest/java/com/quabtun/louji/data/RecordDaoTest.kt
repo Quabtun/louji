@@ -302,15 +302,14 @@ class RecordDaoTest {
     }
 
     @Test
-    fun pendingFilterAndCountOnlyIncludeUndecidedActiveRecords() = runBlocking {
+    fun stairsFilterIncludesLegacyUnknownActiveRecords() = runBlocking {
         recordDao.insert(record("甲", "1", noStairs = TriState.UNKNOWN))
         recordDao.insert(record("乙", "2", noStairs = TriState.YES))
         recordDao.insert(record("丙", "3", noStairs = TriState.UNKNOWN, archived = true))
 
-        assertEquals(1, recordDao.observePendingCount().first())
-        val pending = recordDao.observeFilteredByDate("", "PENDING", 0, 0, 0).first()
-        assertEquals(1, pending.size)
-        assertEquals("甲", pending.single().record.location)
+        val stairs = recordDao.observeFilteredByDate("", "STAIRS", 0, 0, 0).first()
+        assertEquals(1, stairs.size)
+        assertEquals("甲", stairs.single().record.location)
     }
 
     private fun record(

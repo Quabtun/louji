@@ -1,9 +1,6 @@
 package com.quabtun.louji
 
 import android.app.Application
-import androidx.lifecycle.DefaultLifecycleObserver
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -17,6 +14,15 @@ class LouJiApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // AMap compliance gate: must run before any MapView / location client is created.
+        runCatching {
+            com.amap.api.maps.MapsInitializer.updatePrivacyShow(this, true, true)
+            com.amap.api.maps.MapsInitializer.updatePrivacyAgree(this, true)
+            com.amap.api.location.AMapLocationClient.updatePrivacyShow(this, true, true)
+            com.amap.api.location.AMapLocationClient.updatePrivacyAgree(this, true)
+            com.amap.api.services.core.ServiceSettings.updatePrivacyShow(this, true, true)
+            com.amap.api.services.core.ServiceSettings.updatePrivacyAgree(this, true)
+        }
         container = AppContainer(this)
         container.diagnostics.log("app_start", "version=${com.quabtun.louji.BuildConfig.VERSION_NAME}")
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
@@ -40,10 +46,5 @@ class LouJiApp : Application() {
                 container.backup.cleanupStaleCache()
             }
         }
-        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStop(owner: LifecycleOwner) {
-                container.lock.lockIfEnabled()
-            }
-        })
     }
 }

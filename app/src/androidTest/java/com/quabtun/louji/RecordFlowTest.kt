@@ -15,7 +15,9 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.printToLog
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
@@ -29,6 +31,7 @@ import com.quabtun.louji.model.RecordDraft
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -58,15 +61,18 @@ class RecordFlowTest {
         createRecord()
 
         compose.onAllNodesWithText("阳光花园 3 栋").assertCountEquals(3)
-        compose.onAllNodesWithText("7F · 2-301").assertCountEquals(2)
+        // 详情页：顶部标题 + 头部位置徽章 + 台账「位置」行共 3 处；
+        // 楼层/房号在头部令牌（7F / 2-301）与台账行（7F · 2-301）中分别呈现。
+        compose.onAllNodesWithText("2-301").assertCountEquals(1)
+        compose.onAllNodesWithText("7F · 2-301").assertCountEquals(1)
+        compose.onNodeWithText("楼层 / 房号").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("门是否完好").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("上面能开门").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("会下来拿").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("好沟通").performScrollTo().assertExists()
-        compose.onNodeWithText("Nice, calls before arriving").performScrollTo().assertExists()
         compose.onNodeWithText("门禁在左手边").performScrollTo().assertExists()
         compose.onNodeWithText("爬楼说明").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("客户会下楼拿，电梯直达").performScrollTo().assertExists()
+        // 「不用爬楼」出现两处：详情头部状态印章 + 台账「不用爬楼」行。
         compose.onAllNodesWithText("不用爬楼").assertCountEquals(2)
     }
 
@@ -75,7 +81,11 @@ class RecordFlowTest {
         createRecord()
         backToList()
 
-        compose.onNodeWithTag("search_field").performTextInput("A12345")
+        compose.onNodeWithTag("toggle_search").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithTag("search_field").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("search_field").performTextInput("门禁")
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText("阳光花园 3 栋").fetchSemanticsNodes().isNotEmpty()
         }
@@ -111,9 +121,9 @@ class RecordFlowTest {
         compose.onNodeWithText("移到回收站").performClick()
         compose.onNodeWithText("移到回收站").performClick()
         compose.waitUntil(8_000) {
-            compose.onAllNodesWithText("还没有记录").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("白名单还没有记录").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("还没有记录").assertIsDisplayed()
+        compose.onNodeWithText("白名单还没有记录").assertIsDisplayed()
     }
 
     @Test
@@ -125,7 +135,8 @@ class RecordFlowTest {
         }
         compose.onNodeWithText("阳光花园 3 栋").performClick()
         waitForDetail()
-        compose.onAllNodesWithText("7F · 2-301").assertCountEquals(2)
+        compose.onAllNodesWithText("2-301").assertCountEquals(1)
+        compose.onAllNodesWithText("7F · 2-301").assertCountEquals(1)
         compose.onNodeWithText("现场（0）").performScrollTo().assertIsDisplayed()
     }
 
@@ -201,9 +212,8 @@ class RecordFlowTest {
             compose.onAllNodesWithText("江景苑 2 栋").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("识别结果").assertExists()
-        compose.onNodeWithText("已提取 6 项").assertExists()
+        compose.onNodeWithText("已提取 5 项").assertExists()
         compose.onNodeWithTag("field_location").assertTextContains("江景苑 2 栋")
-        compose.onNodeWithTag("field_order").assertTextContains("D5566")
         compose.onNodeWithTag("field_tail").assertTextContains("2145")
         compose.onNodeWithTag("field_floor").assertTextContains("21")
         compose.onNodeWithTag("field_room").assertTextContains("2103")
@@ -232,34 +242,6 @@ class RecordFlowTest {
     }
 
     @Test
-    fun quickPasteSavesRecordAndUndoRemovesIt() {
-        val app = ApplicationProvider.getApplicationContext<LouJiApp>()
-        runBlocking { app.container.settings.setAutoSaveOrders(true) }
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            val clipboard = app.getSystemService(ClipboardManager::class.java)
-            clipboard.setPrimaryClip(
-                ClipData.newPlainText(
-                    "order",
-                    "收货地址：江景苑 2 栋\n楼层：21层\n房号：2103\n尾号 2145",
-                ),
-            )
-        }
-
-        compose.onNodeWithTag("quick_paste").performClick()
-        compose.waitUntil(10_000) {
-            compose.onAllNodesWithText("已自动保存", substring = true)
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithText("已自动保存：江景苑 2 栋 · 21-2103", substring = true)
-            .assertExists()
-
-        compose.onNodeWithText("撤销").performClick()
-        compose.waitUntil(8_000) {
-            compose.onAllNodesWithText("还没有记录").fetchSemanticsNodes().isNotEmpty()
-        }
-    }
-
-    @Test
     fun editUpdatesTheRecord() {
         createRecord()
         compose.onNodeWithContentDescription("编辑").performClick()
@@ -275,7 +257,8 @@ class RecordFlowTest {
         compose.onNodeWithTag("save_record").performClick()
         waitForDetail()
         compose.onAllNodesWithText("新地址 9 栋").assertCountEquals(3)
-        compose.onAllNodesWithText("7F · 2-301").assertCountEquals(2)
+        compose.onAllNodesWithText("2-301").assertCountEquals(1)
+        compose.onAllNodesWithText("7F · 2-301").assertCountEquals(1)
     }
 
     @Test
@@ -299,90 +282,13 @@ class RecordFlowTest {
         compose.onNodeWithText("阳光花园 3 栋").assertIsDisplayed()
     }
 
-    @Test
-    fun batchArchiveMovesSelectedToArchived() {
-        createRecord()
-        backToList()
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("阳光花园 3 栋").fetchSemanticsNodes().isNotEmpty()
-        }
-
-        compose.onNodeWithTag("selection_mode").performClick()
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithTag("selection_bar").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("阳光花园 3 栋").fetchSemanticsNodes().isNotEmpty()
-        }
-
-        compose.onNodeWithText("阳光花园 3 栋").performClick()
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("已选 1 项").fetchSemanticsNodes().isNotEmpty()
-        }
-
-        compose.onNodeWithTag("batch_archive").performClick()
-
-        compose.waitUntil(8_000) {
-            compose.onAllNodesWithText("还没有记录").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithTag("filter_sheet").performScrollTo().performClick()
-        compose.waitForIdle()
-        compose.onNodeWithText("已归档", useUnmergedTree = true).performClick()
-        compose.waitUntil(8_000) {
-            compose.onAllNodesWithText("阳光花园 3 栋").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithText("阳光花园 3 栋").assertExists()
-    }
-
-    @Test
-    fun mergeDuplicatesFlow() {
-        val app = ApplicationProvider.getApplicationContext<LouJiApp>()
-        runBlocking {
-            app.container.repository.save(
-                draft = com.quabtun.louji.model.RecordDraft(
-                    location = "重复楼",
-                    orderNo = "DUP1",
-                    noStairs = com.quabtun.louji.model.TriState.NO,
-                ),
-                recordId = null,
-                pendingMedia = emptyList(),
-            )
-            app.container.repository.save(
-                draft = com.quabtun.louji.model.RecordDraft(
-                    location = "重复楼",
-                    orderNo = "DUP1",
-                    noStairs = com.quabtun.louji.model.TriState.YES,
-                    remark = "第二条",
-                ),
-                recordId = null,
-                pendingMedia = emptyList(),
-            )
-        }
-
-        compose.onNodeWithTag("tab_me").performClick()
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("导出备份").fetchSemanticsNodes().isNotEmpty()
-        }
-        // 低频工具收在折叠组：先展开再进合并。
-        compose.onNodeWithTag("advanced_tools_toggle").performScrollTo().performClick()
-        compose.onNodeWithTag("settings_merge").performScrollTo().performClick()
-        compose.waitUntil(8_000) {
-            compose.onAllNodesWithText("发现 1 组重复", substring = true)
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithTag("merge_duplicates").performClick()
-        compose.waitUntil(8_000) {
-            compose.onAllNodesWithText("已合并 1 条重复记录").fetchSemanticsNodes().isNotEmpty()
-        }
-    }
-
     private fun createRecord() {
         compose.onNodeWithTag("create_record").performClick()
-        compose.onNodeWithTag("decision_tile_0").performClick()
+        // "免爬" is the second option in the new two-choice decision.
+        compose.onNodeWithTag("decision_tile_1").performClick()
         compose.onNodeWithTag("field_climb_note").performTextInput("客户会下楼拿，电梯直达")
         Espresso.closeSoftKeyboard()
         compose.onNodeWithTag("field_location").performScrollTo().performTextInput("阳光花园 3 栋")
-        compose.onNodeWithTag("field_order").performScrollTo().performTextInput("A12345")
         compose.onNodeWithTag("field_tail").performScrollTo().performTextInput("4821")
         compose.onNodeWithTag("gender_1").performScrollTo().performClick()
         Espresso.closeSoftKeyboard()
@@ -392,10 +298,6 @@ class RecordFlowTest {
         compose.onNodeWithTag("door_0").performScrollTo().performClick()
         compose.onNodeWithTag("open_above_1").performScrollTo().performClick()
         compose.onNodeWithTag("come_down_0").performScrollTo().performClick()
-        compose.onNodeWithTag("tag_好沟通").performScrollTo().performClick()
-        compose.onNodeWithTag("field_note").performScrollTo()
-            .performTextInput("Nice, calls before arriving")
-        Espresso.closeSoftKeyboard()
         compose.onNodeWithTag("field_remark").performScrollTo()
             .performTextInput("门禁在左手边")
         Espresso.closeSoftKeyboard()

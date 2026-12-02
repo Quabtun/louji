@@ -17,10 +17,13 @@ import com.quabtun.louji.model.ElevatorType
 import com.quabtun.louji.model.MediaDraft
 import com.quabtun.louji.model.DateRange
 import com.quabtun.louji.model.RecordDraft
+import com.quabtun.louji.model.RecordDeduplicator
 import com.quabtun.louji.model.RecordFilter
 import com.quabtun.louji.model.RecordInsights
 import com.quabtun.louji.model.RecordMerger
 import com.quabtun.louji.model.RecordStats
+import com.quabtun.louji.model.TrustList
+import com.quabtun.louji.model.TrustListCounts
 import com.quabtun.louji.model.TriState
 import java.util.Calendar
 import java.util.TimeZone
@@ -41,6 +44,7 @@ class RecordRepository(
         filter: RecordFilter,
         archived: Boolean,
         dateRange: DateRange = DateRange(),
+        trustList: TrustList? = null,
     ): Flow<List<RecordWithAttachments>> =
         recordDao.observeFilteredByDate(
             query.trim(),
@@ -48,16 +52,38 @@ class RecordRepository(
             if (archived) 1 else 0,
             dateRange.start,
             dateRange.end,
+            trustList?.name.orEmpty(),
         ).map { records -> records.map { it.withOrderedAttachments() } }
 
     fun observeTrashed(): Flow<List<RecordWithAttachments>> =
         recordDao.observeTrashed().map { records -> records.map { it.withOrderedAttachments() } }
+
+    fun observeTrashedCount(): Flow<Int> = recordDao.observeTrashedCount()
+
+    /**
+     * Permanently removes every soft-deleted record and its media in one flow: database rows are
+     * deleted in a transaction first, then files that the transaction no longer references.
+     */
+    suspend fun emptyTrash(): Int {
+        val trashed = recordDao.getTrashedOnce()
+        if (trashed.isEmpty()) return 0
+        database.withTransaction {
+            trashed.forEach { recordDao.deleteById(it.record.id) }
+        }
+        trashed.forEach { record ->
+            record.attachments.forEach { attachment ->
+                mediaStore.deleteAttachment(attachment.filePath, attachment.thumbPath)
+            }
+        }
+        return trashed.size
+    }
 
     fun recordPagingSource(
         query: String,
         filter: RecordFilter,
         archived: Boolean,
         dateRange: DateRange,
+        trustList: TrustList? = null,
     ): androidx.paging.PagingSource<Int, RecordWithAttachments> =
         recordDao.loadFilteredPagedSource(
             query.trim(),
@@ -65,10 +91,15 @@ class RecordRepository(
             if (archived) 1 else 0,
             dateRange.start,
             dateRange.end,
+            trustList?.name.orEmpty(),
         )
 
     fun observeRecord(id: Long): Flow<RecordWithAttachments?> = recordDao.observeRecord(id)
         .map { it?.withOrderedAttachments() }
+
+    fun observeRecordsWithCoordinates(): Flow<List<RecordWithAttachments>> =
+        recordDao.observeRecordsWithCoordinates()
+            .map { records -> records.map { it.withOrderedAttachments() } }
 
     fun observeStats(): Flow<RecordStats> = recordDao.observeStats(startOfMonth(clock()))
 
@@ -82,6 +113,22 @@ class RecordRepository(
 
     fun observeRecentLocations(): Flow<List<String>> = recordDao.observeRecentLocations()
 
+    fun observeTrustListCounts(): Flow<TrustListCounts> = recordDao.observeTrustListCounts()
+
+    suspend fun setTrustList(id: Long, trustList: TrustList) {
+        recordDao.setTrustList(id, trustList, clock())
+    }
+
+    /** Cross-ledger duplicate lookup; deleted rows and [excludeRecordId] never match. */
+    suspend fun findDuplicateRecord(
+        draft: RecordDraft,
+        excludeRecordId: Long? = null,
+    ): RecordEntity? = RecordDeduplicator.findFirstDuplicate(
+        draft = draft,
+        candidates = recordDao.getNonDeletedOnce(),
+        excludeRecordId = excludeRecordId,
+    )
+
     suspend fun getRecord(id: Long): RecordWithAttachments? =
         recordDao.getRecord(id)?.withOrderedAttachments()
 
@@ -91,7 +138,7 @@ class RecordRepository(
         pendingMedia: List<MediaDraft>,
         removedAttachmentIds: Set<Long> = emptySet(),
         syncBuildingProfile: Boolean = false,
-        syncProfile: Boolean = true,
+        syncProfile: Boolean = false,
     ): Long {
         val now = clock()
         val removed = if (removedAttachmentIds.isEmpty()) {
@@ -128,6 +175,9 @@ class RecordRepository(
                         elevatorType = draft.elevatorType,
                         deliveryMethod = draft.deliveryMethod,
                         isWarning = draft.isWarning,
+                        latitude = draft.latitude,
+                        longitude = draft.longitude,
+                        trustList = draft.trustList,
                     ),
                 )
             } else {
@@ -153,6 +203,9 @@ class RecordRepository(
                         elevatorType = draft.elevatorType,
                         deliveryMethod = draft.deliveryMethod,
                         isWarning = draft.isWarning,
+                        latitude = draft.latitude,
+                        longitude = draft.longitude,
+                        trustList = draft.trustList,
                     ),
                 )
                 existing.id
@@ -295,6 +348,9 @@ class RecordRepository(
             elevatorType = record.elevatorType,
             deliveryMethod = record.deliveryMethod,
             isWarning = record.isWarning,
+            latitude = record.latitude,
+            longitude = record.longitude,
+            trustList = record.trustList,
         )
     }
 

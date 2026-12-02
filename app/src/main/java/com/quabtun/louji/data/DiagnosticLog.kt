@@ -4,15 +4,16 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import com.quabtun.louji.BuildConfig
+import com.quabtun.louji.data.ai.LocalPrivacyRedactor
 import java.io.File
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Strips control characters that could forge log lines. Never logs customer fields. */
+/** Strips control characters that could forge log lines and redacts any sensitive data. */
 fun sanitizeLogMessage(message: String): String =
-    message.replace('\r', ' ').replace('\n', ' ')
+    LocalPrivacyRedactor.redactForLog(message)
 
 /**
  * Local, sanitized diagnostic log. Entries are written to an app-private file (no network, no
@@ -35,7 +36,10 @@ class DiagnosticLog(
     @Synchronized
     fun logCrash(throwable: Throwable) {
         val sb = StringBuilder()
-        sb.append("${timestamp()} [CRASH] ${throwable.javaClass.name}: ${throwable.message.orEmpty()}")
+        sb.append(
+            "${timestamp()} [CRASH] ${throwable.javaClass.name}: " +
+                sanitizeLogMessage(throwable.message.orEmpty()),
+        )
         throwable.stackTrace.take(MAX_STACK_LINES).forEach { sb.append("\n  at $it") }
         append(sb.toString())
     }
@@ -46,7 +50,7 @@ class DiagnosticLog(
 
     @Synchronized
     fun buildReport(): String = buildString {
-        appendLine("楼记诊断日志")
+        appendLine("用户记录表诊断日志")
         appendLine("版本: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
         appendLine("设备: ${Build.MANUFACTURER} ${Build.MODEL}")
         appendLine("系统: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")

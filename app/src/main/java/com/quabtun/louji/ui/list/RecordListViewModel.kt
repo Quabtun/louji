@@ -13,15 +13,15 @@ import com.quabtun.louji.data.OrderTextRecognizer
 import com.quabtun.louji.data.PendingDelete
 import com.quabtun.louji.data.RecordRepository
 import com.quabtun.louji.data.SettingsStore
-import com.quabtun.louji.data.db.BuildingProfileEntity
 import com.quabtun.louji.data.db.RecordWithAttachments
-import com.quabtun.louji.model.BuildingStats
 import com.quabtun.louji.model.CustomerProfile
 import com.quabtun.louji.model.DateRange
 import com.quabtun.louji.model.RecordFilter
 import com.quabtun.louji.model.RecordSort
 import com.quabtun.louji.model.RecordSorter
 import com.quabtun.louji.model.RecordStats
+import com.quabtun.louji.model.TrustList
+import com.quabtun.louji.model.TrustListCounts
 import com.quabtun.louji.model.MediaDraft
 import com.quabtun.louji.util.ClipboardOrderParser
 import com.quabtun.louji.util.ParsedOrder
@@ -57,6 +57,9 @@ class RecordListViewModel(
     private val _filter = MutableStateFlow(RecordFilter.ALL)
     val filter: StateFlow<RecordFilter> = _filter.asStateFlow()
 
+    private val _trustList = MutableStateFlow(TrustList.WHITELIST)
+    val trustList: StateFlow<TrustList> = _trustList.asStateFlow()
+
     private val _showArchived = MutableStateFlow(false)
     val showArchived: StateFlow<Boolean> = _showArchived.asStateFlow()
 
@@ -78,20 +81,40 @@ class RecordListViewModel(
     private val _isLoading = MutableStateFlow(true)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
-    private val rawRecords: Flow<List<RecordWithAttachments>> = combine(
-        _query.debounce(220),
+    private val listScope: Flow<ListScope> = combine(
         _filter,
         _showArchived,
         _showTrash,
         _dateRange,
-    ) { query, filter, showArchived, showTrash, dateRange ->
-        RecordsRequest(query, filter, showArchived, showTrash, dateRange)
+        _trustList,
+    ) { filter, showArchived, showTrash, dateRange, trustList ->
+        ListScope(filter, showArchived, showTrash, dateRange, trustList)
     }
-        .flatMapLatest { (query, filter, showArchived, showTrash, dateRange) ->
-            if (showTrash) {
+
+    private val rawRecords: Flow<List<RecordWithAttachments>> = combine(
+        _query.debounce(220),
+        listScope,
+    ) { query, scope ->
+        RecordsRequest(
+            query = query,
+            filter = scope.filter,
+            showArchived = scope.showArchived,
+            showTrash = scope.showTrash,
+            dateRange = scope.dateRange,
+            trustList = scope.trustList,
+        )
+    }
+        .flatMapLatest { request ->
+            if (request.showTrash) {
                 repository.observeTrashed()
             } else {
-                repository.observeRecords(query, filter, showArchived, dateRange)
+                repository.observeRecords(
+                    request.query,
+                    request.filter,
+                    request.showArchived,
+                    request.dateRange,
+                    request.trustList,
+                )
             }
         }
 
@@ -115,20 +138,37 @@ class RecordListViewModel(
         _filter,
         _showArchived,
         _dateRange,
-    ) { query, filter, showArchived, dateRange ->
-        PagedRequest(query, filter, showArchived, dateRange)
+        _trustList,
+    ) { query, filter, showArchived, dateRange, trustList ->
+        PagedRequest(query, filter, showArchived, dateRange, trustList)
     }
-        .flatMapLatest { (query, filter, showArchived, dateRange) ->
+        .flatMapLatest { (query, filter, showArchived, dateRange, trustList) ->
             Pager(
                 config = PagingConfig(pageSize = 20, enablePlaceholders = false),
                 pagingSourceFactory = {
-                    repository.recordPagingSource(query, filter, showArchived, dateRange)
+                    repository.recordPagingSource(
+                        query,
+                        filter,
+                        showArchived,
+                        dateRange,
+                        trustList,
+                    )
                 },
             ).flow
         }
 
     val stats: StateFlow<RecordStats> = repository.observeStats()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RecordStats())
+
+    val trustListCounts: StateFlow<TrustListCounts> = repository.observeTrustListCounts()
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            TrustListCounts(),
+        )
+
+    val trashedCount: StateFlow<Int> = repository.observeTrashedCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
     /** Records that still need a climb decision — surfaced as a filter hint on the ledger. */
     val pendingCount: StateFlow<Int> = repository.observePendingCount()
@@ -151,8 +191,8 @@ class RecordListViewModel(
     val quickEvent: StateFlow<QuickSaveEvent?> = _quickEvent.asStateFlow()
 
     /**
-     * Live "second-look radar": while the rider types, surface the matched building profile and/or
-     * a returning customer's history before they even reach the door.
+     * Live "second-look radar": typing a full 4-digit phone tail surfaces that customer's
+     * history before the rider even reaches the door. Building guides are no longer consulted.
      */
     val radar: StateFlow<RadarHit?> = _query
         .debounce(260)
@@ -161,21 +201,10 @@ class RecordListViewModel(
 
     private suspend fun buildRadar(rawQuery: String): RadarHit? {
         val value = rawQuery.trim()
-        if (value.length < 2) return null
-        val building = repository.findBuildingMatch(value)
-        val stats = building?.let { repository.buildingStats(it.location) } ?: BuildingStats()
-        val customer = if (value.matches(Regex("""\d{4}"""))) {
-            repository.customerProfile(value, "", "")
-        } else {
-            CustomerProfile()
-        }
-        if (building == null && !customer.hasHistory) return null
-        return RadarHit(
-            building = building,
-            buildingStats = stats,
-            customer = customer.takeIf { it.hasHistory },
-            tailLabel = value.takeIf { customer.hasHistory }.orEmpty(),
-        )
+        if (!value.matches(Regex("""\d{4}"""))) return null
+        val customer = repository.customerProfile(value, "", "")
+        if (!customer.hasHistory) return null
+        return RadarHit(customer = customer, tailLabel = value)
     }
 
     fun setQuery(value: String) {
@@ -184,6 +213,14 @@ class RecordListViewModel(
 
     fun setFilter(value: RecordFilter) {
         _filter.value = value
+    }
+
+    fun setTrustList(value: TrustList) {
+        _trustList.value = value
+    }
+
+    fun setRecordTrustList(id: Long, trustList: TrustList) {
+        viewModelScope.launch { repository.setTrustList(id, trustList) }
     }
 
     fun setShowArchived(value: Boolean) {
@@ -214,6 +251,21 @@ class RecordListViewModel(
         viewModelScope.launch { repository.restore(pending.recordId) }
     }
 
+    fun restoreOne(id: Long) {
+        viewModelScope.launch { repository.restore(id) }
+    }
+
+    fun purgeOne(id: Long) {
+        viewModelScope.launch { repository.deleteRecord(id) }
+    }
+
+    fun emptyTrash(onDone: (Int) -> Unit) {
+        viewModelScope.launch {
+            val removed = runCatching { repository.emptyTrash() }.getOrDefault(0)
+            onDone(removed)
+        }
+    }
+
     fun consumeUndo() {
         deleteUndo.consume()
     }
@@ -240,8 +292,13 @@ class RecordListViewModel(
                     parsed = parsed,
                     sourceLabel = "剪贴板",
                     rawText = text,
+                    trustList = _trustList.value,
                 )
-                _quickEvent.value = QuickSaveEvent.Saved(saved.recordId, saved.label())
+                _quickEvent.value = QuickSaveEvent.Saved(
+                    recordId = saved.recordId,
+                    label = saved.label(),
+                    skippedDuplicate = saved.skippedDuplicate,
+                )
             } catch (error: Throwable) {
                 _quickEvent.value = QuickSaveEvent.Fallback(
                     message = error.message ?: "保存失败，可手动填写",
@@ -285,8 +342,13 @@ class RecordListViewModel(
                     sourceLabel = "订单截图",
                     rawText = ocr.rawText,
                     preImportedMedia = media,
+                    trustList = _trustList.value,
                 )
-                _quickEvent.value = QuickSaveEvent.Saved(saved.recordId, saved.label())
+                _quickEvent.value = QuickSaveEvent.Saved(
+                    recordId = saved.recordId,
+                    label = saved.label(),
+                    skippedDuplicate = saved.skippedDuplicate,
+                )
             } catch (error: Throwable) {
                 _quickEvent.value = QuickSaveEvent.Fallback(
                     message = error.message ?: "识别或保存失败，已为你打开手动建单",
@@ -355,6 +417,7 @@ class RecordListViewModel(
         val showArchived: Boolean,
         val showTrash: Boolean,
         val dateRange: DateRange,
+        val trustList: TrustList,
     )
 
     private data class PagedRequest(
@@ -362,19 +425,30 @@ class RecordListViewModel(
         val filter: RecordFilter,
         val showArchived: Boolean,
         val dateRange: DateRange,
+        val trustList: TrustList,
+    )
+
+    private data class ListScope(
+        val filter: RecordFilter,
+        val showArchived: Boolean,
+        val showTrash: Boolean,
+        val dateRange: DateRange,
+        val trustList: TrustList,
     )
 
     data class RadarHit(
-        val building: BuildingProfileEntity? = null,
-        val buildingStats: BuildingStats = BuildingStats(),
-        val customer: CustomerProfile? = null,
+        val customer: CustomerProfile,
         val tailLabel: String = "",
     )
 }
 
 /** One-shot feedback for the ledger's one-tap order savers. */
 sealed interface QuickSaveEvent {
-    data class Saved(val recordId: Long, val label: String) : QuickSaveEvent
+    data class Saved(
+        val recordId: Long,
+        val label: String,
+        val skippedDuplicate: Boolean = false,
+    ) : QuickSaveEvent
 
     data class Fallback(
         val message: String,

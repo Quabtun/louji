@@ -8,6 +8,8 @@ import androidx.room.Update
 import com.quabtun.louji.model.DecisionStats
 import com.quabtun.louji.model.LocationStat
 import com.quabtun.louji.model.RecordStats
+import com.quabtun.louji.model.TrustList
+import com.quabtun.louji.model.TrustListCounts
 import kotlinx.coroutines.flow.Flow
 
 private const val FILTER_WHERE = """
@@ -28,12 +30,12 @@ private const val FILTER_WHERE = """
     )
     AND (
         :filter = 'ALL'
-        OR (:filter = 'STAIRS' AND noStairs = 'NO')
+        OR (:filter = 'STAIRS' AND noStairs != 'YES')
         OR (:filter = 'NO_STAIRS' AND noStairs = 'YES')
         OR (:filter = 'WILL_COME_DOWN' AND willComeDown = 'YES')
         OR (:filter = 'WARNING' AND isWarning = 1)
-        OR (:filter = 'PENDING' AND noStairs = 'UNKNOWN')
     )
+    AND (:trustList = '' OR trustList = :trustList)
     AND archived = :archived
     AND deletedAt = 0
 """
@@ -46,7 +48,12 @@ interface RecordDao {
 
     @Transaction
     @Query(FILTER_WHERE + " ORDER BY updatedAt DESC, id DESC")
-    fun observeFiltered(query: String, filter: String, archived: Int): Flow<List<RecordWithAttachments>>
+    fun observeFiltered(
+        query: String,
+        filter: String,
+        archived: Int,
+        trustList: String = "",
+    ): Flow<List<RecordWithAttachments>>
 
     @Transaction
     @Query(
@@ -61,6 +68,7 @@ interface RecordDao {
         archived: Int,
         startTime: Long,
         endTime: Long,
+        trustList: String = "",
     ): Flow<List<RecordWithAttachments>>
 
     @Transaction
@@ -76,6 +84,7 @@ interface RecordDao {
         archived: Int,
         startTime: Long,
         endTime: Long,
+        trustList: String = "",
     ): androidx.paging.PagingSource<Int, RecordWithAttachments>
 
     @Transaction
@@ -90,12 +99,42 @@ interface RecordDao {
     )
     fun observePendingCount(): Flow<Int>
 
+    @Query(
+        """
+        SELECT
+            COALESCE(SUM(CASE WHEN trustList = 'WHITELIST' THEN 1 ELSE 0 END), 0) AS whitelist,
+            COALESCE(SUM(CASE WHEN trustList = 'BLACKLIST' THEN 1 ELSE 0 END), 0) AS blacklist
+        FROM records
+        WHERE archived = 0 AND deletedAt = 0
+        """,
+    )
+    fun observeTrustListCounts(): Flow<TrustListCounts>
+
     @Query("SELECT * FROM records WHERE deletedAt > 0 ORDER BY deletedAt DESC")
     fun observeTrashed(): Flow<List<RecordWithAttachments>>
+
+    @Query("SELECT COUNT(*) FROM records WHERE deletedAt > 0")
+    fun observeTrashedCount(): Flow<Int>
+
+    @Transaction
+    @Query("SELECT * FROM records WHERE deletedAt > 0 ORDER BY deletedAt DESC")
+    suspend fun getTrashedOnce(): List<RecordWithAttachments>
 
     @Transaction
     @Query("SELECT * FROM records WHERE id = :id")
     fun observeRecord(id: Long): Flow<RecordWithAttachments?>
+
+    /** Active records that carry a coordinate — stage 2's map screen consumes this directly. */
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM records
+        WHERE deletedAt = 0 AND archived = 0
+          AND latitude IS NOT NULL AND longitude IS NOT NULL
+        ORDER BY updatedAt DESC
+        """,
+    )
+    fun observeRecordsWithCoordinates(): Flow<List<RecordWithAttachments>>
 
     @Transaction
     @Query("SELECT * FROM records WHERE id = :id")
@@ -108,6 +147,10 @@ interface RecordDao {
     @Transaction
     @Query("SELECT * FROM records WHERE archived = 0 AND deletedAt = 0 ORDER BY createdAt ASC")
     suspend fun getActiveOnce(): List<RecordWithAttachments>
+
+    /** Dedup candidates: every non-deleted row, newest first, across both trust lists. */
+    @Query("SELECT * FROM records WHERE deletedAt = 0 ORDER BY updatedAt DESC")
+    suspend fun getNonDeletedOnce(): List<RecordEntity>
 
     @Query(
         """
@@ -278,6 +321,9 @@ interface RecordDao {
 
     @Query("UPDATE records SET archived = :archived WHERE id = :id")
     suspend fun setArchived(id: Long, archived: Boolean)
+
+    @Query("UPDATE records SET trustList = :trustList, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun setTrustList(id: Long, trustList: TrustList, updatedAt: Long)
 
     @Query("UPDATE records SET archived = :archived WHERE id IN (:ids)")
     suspend fun setArchivedForIds(ids: List<Long>, archived: Boolean)

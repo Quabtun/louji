@@ -9,8 +9,6 @@ package com.quabtun.louji.ui.detail
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
 
 import androidx.compose.foundation.BorderStroke
@@ -76,24 +74,20 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.quabtun.louji.R
 import com.quabtun.louji.data.db.RecordWithAttachments
 import com.quabtun.louji.model.AttachmentCategory
-import com.quabtun.louji.model.DeliveryMethod
-import com.quabtun.louji.model.ElevatorType
 import com.quabtun.louji.model.Gender
+import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
 import com.quabtun.louji.model.categoryLabel
-import com.quabtun.louji.model.deliveryLabel
-import com.quabtun.louji.model.elevatorLabel
 import com.quabtun.louji.ui.components.ConfirmDialog
-import com.quabtun.louji.ui.components.CopyableCodeBadge
+import com.quabtun.louji.ui.components.HighlightedFloorRoomRow
+import com.quabtun.louji.ui.components.HighlightedLocationBadge
 import com.quabtun.louji.ui.components.LedgerRow
 import com.quabtun.louji.ui.components.MediaTile
-import com.quabtun.louji.ui.components.PillTone
-import com.quabtun.louji.ui.components.RiskBanner
 import com.quabtun.louji.ui.components.SectionHeader
-import com.quabtun.louji.ui.components.SemanticPill
 import com.quabtun.louji.ui.components.StatusStamp
+import com.quabtun.louji.ui.components.TileSegmentedSelector
+import com.quabtun.louji.ui.components.TrustListBadge
 import com.quabtun.louji.ui.theme.LocalLouJiStatusColors
-import com.quabtun.louji.ui.theme.TabularNumbers
 import com.quabtun.louji.util.canOpenLabel
 import com.quabtun.louji.util.doorLabel
 import com.quabtun.louji.util.formatFullDateTime
@@ -110,14 +104,12 @@ fun RecordDetailScreen(
     recordId: Long,
     onBack: () -> Unit,
     onEdit: (Long) -> Unit,
-    onDuplicate: (Long) -> Unit,
     onArchive: (Boolean) -> Unit,
     onOpenMedia: (Long, Int) -> Unit,
     onOpenMediaScreen: (Long) -> Unit = {},
     mediaProToolsEnabled: Boolean = true,
     showEmptyDetailFields: Boolean = true,
     batchAndArchiveEnabled: Boolean = true,
-    onOpenBuilding: (String) -> Unit,
     onOpenAnnotate: (Long) -> Unit,
 ) {
     val record by viewModel.record.collectAsStateWithLifecycle()
@@ -125,6 +117,7 @@ fun RecordDetailScreen(
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val statusColors = LocalLouJiStatusColors.current
     var menuExpanded by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showPurgeDialog by remember { mutableStateOf(false) }
@@ -197,13 +190,6 @@ fun RecordDetailScreen(
                                         },
                                     )
                                 } else {
-                                    DropdownMenuItem(
-                                        text = { Text("再来一单") },
-                                        onClick = {
-                                            menuExpanded = false
-                                            onDuplicate(item.record.id)
-                                        },
-                                    )
                                     // Simplified mode has no archived entry point, so archiving
                                     // would strand the record — hide it there too.
                                     if (batchAndArchiveEnabled) {
@@ -310,31 +296,61 @@ fun RecordDetailScreen(
                             .padding(top = 4.dp, bottom = 32.dp),
                     ) {
                         HeroCard(item = item)
-                        if (item.record.isWarning || item.record.doorIntact == TriState.NO) {
+                        if (item.record.deletedAt == 0L) {
                             Spacer(Modifier.height(12.dp))
-                            RiskBanner(
-                                title = if (item.record.isWarning) "避坑 / 雷区记录" else "门有问题",
-                                body = buildString {
-                                    if (item.record.doorIntact == TriState.NO) append("门已损坏。")
-                                    if (item.record.isWarning) append("这单曾被标记为雷区，注意沟通。")
+                            Text(
+                                text = "名单分类",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            val whitelisted = item.record.trustList == TrustList.WHITELIST
+                            TileSegmentedSelector(
+                                options = listOf(
+                                    TrustList.WHITELIST to "白名单",
+                                    TrustList.BLACKLIST to "黑名单",
+                                ),
+                                selected = item.record.trustList,
+                                onSelect = { next ->
+                                    if (next != item.record.trustList) {
+                                        viewModel.setTrustList(next)
+                                        scope.launch {
+                                            snackbar.showSnackbar(
+                                                if (next == TrustList.WHITELIST) {
+                                                    "已移入白名单"
+                                                } else {
+                                                    "已移入黑名单"
+                                                },
+                                            )
+                                        }
+                                    }
                                 },
+                                selectedContainerColor = if (whitelisted) {
+                                    statusColors.noStairContainer
+                                } else {
+                                    statusColors.dangerContainer
+                                },
+                                selectedContentColor = if (whitelisted) {
+                                    statusColors.onNoStairContainer
+                                } else {
+                                    statusColors.onDangerContainer
+                                },
+                                selectedBorderColor = if (whitelisted) {
+                                    statusColors.noStair.copy(alpha = 0.45f)
+                                } else {
+                                    statusColors.danger.copy(alpha = 0.45f)
+                                },
+                                testTagPrefix = "detail_trust_list",
                             )
                         }
 
                         Spacer(Modifier.height(22.dp))
-                        SectionHeader("通行与门禁")
+                        SectionHeader("爬楼与通行")
                         Spacer(Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Spacer(Modifier.weight(1f))
-                            TextButton(
-                                onClick = { onOpenBuilding(item.record.location) },
-                                modifier = Modifier.testTag("open_building"),
-                            ) { Text("所属楼栋攻略 ›", style = MaterialTheme.typography.labelMedium) }
-                        }
-                        LedgerRow(label = "位置", value = item.record.location.ifBlank { "未填写" })
+                        LedgerRow(
+                            label = "位置",
+                            value = item.record.location.ifBlank { "未填写" },
+                            valueColor = LocalLouJiStatusColors.current.info,
+                        )
                         LedgerRow(
                             label = "楼层 / 房号",
                             value = if (item.record.floor.isBlank() && item.record.roomNo.isBlank()) {
@@ -342,22 +358,15 @@ fun RecordDetailScreen(
                             } else {
                                 placeDisplay(item.record.floor, item.record.roomNo)
                             },
+                            valueColor = when (item.record.noStairs) {
+                                TriState.YES -> LocalLouJiStatusColors.current.noStair
+                                else -> LocalLouJiStatusColors.current.stair
+                            },
                         )
-                        if (showEmptyDetailFields ||
-                            item.record.elevatorType != ElevatorType.UNKNOWN
-                        ) {
-                            LedgerRow(
-                                label = "电梯类型",
-                                value = item.record.elevatorType.takeIf { it != ElevatorType.UNKNOWN }
-                                    ?.elevatorLabel() ?: "未填写",
-                            )
-                        }
-                        if (showEmptyDetailFields || item.record.accessCode.isNotBlank()) {
-                            LedgerRow(
-                                label = "门禁密码",
-                                value = item.record.accessCode.ifBlank { "未填写" },
-                            )
-                        }
+                        LedgerRow(
+                            label = "不用爬楼",
+                            value = if (item.record.noStairs == TriState.YES) "是" else "否",
+                        )
                         if (showEmptyDetailFields || item.record.doorIntact != TriState.UNKNOWN) {
                             LedgerRow(
                                 label = "门是否完好",
@@ -380,14 +389,19 @@ fun RecordDetailScreen(
                                 },
                             )
                         }
-                        LedgerRow(
-                            label = "不用爬楼",
-                            value = when (item.record.noStairs) {
-                                TriState.YES -> "是"
-                                TriState.NO -> "否"
-                                TriState.UNKNOWN -> "待确认"
-                            },
-                        )
+                        if (showEmptyDetailFields || item.record.climbNote.isNotBlank()) {
+                            LedgerRow(
+                                label = "爬楼说明",
+                                value = item.record.climbNote.ifBlank { "未填写" },
+                            )
+                        }
+
+                        Spacer(Modifier.height(20.dp))
+                        SectionHeader("客户与联系")
+                        Spacer(Modifier.height(4.dp))
+                        if (showEmptyDetailFields || item.record.gender != Gender.UNKNOWN) {
+                            LedgerRow(label = "性别", value = item.record.gender.label())
+                        }
                         if (showEmptyDetailFields || item.record.willComeDown != TriState.UNKNOWN) {
                             LedgerRow(
                                 label = "会下来拿",
@@ -403,156 +417,36 @@ fun RecordDetailScreen(
                                 },
                             )
                         }
-                        if (showEmptyDetailFields || item.record.climbNote.isNotBlank()) {
-                            LedgerRow(
-                                label = "爬楼说明",
-                                value = item.record.climbNote.ifBlank { "未填写" },
-                            )
-                        }
-
-                        // Hide the whole "订单" group when nothing in it was filled.
-                        val orderGroupHasContent = showEmptyDetailFields ||
-                            item.record.orderNo.isNotBlank() ||
-                            item.record.gender != Gender.UNKNOWN ||
-                            item.record.phoneTail.isNotBlank() ||
-                            item.record.phoneExt.isNotBlank()
-                        if (orderGroupHasContent) {
-                            Spacer(Modifier.height(20.dp))
-                            SectionHeader("订单")
-                            Spacer(Modifier.height(4.dp))
-                        }
-                        if (showEmptyDetailFields || item.record.orderNo.isNotBlank()) {
-                            LedgerRow(
-                                label = "订单号",
-                                value = item.record.orderNo.ifBlank { "未填写" },
-                            )
-                        }
-                        if (showEmptyDetailFields || item.record.gender != Gender.UNKNOWN) {
-                            LedgerRow(label = "性别", value = item.record.gender.label())
-                        }
                         if (showEmptyDetailFields || item.record.phoneTail.isNotBlank()) {
                             LedgerRow(
                                 label = "手机尾号",
                                 value = item.record.phoneTail.ifBlank { "未填写" },
                             )
                         }
-                        if (showEmptyDetailFields || item.record.phoneExt.isNotBlank()) {
-                            LedgerRow(
-                                label = "分机号",
-                                value = item.record.phoneExt.ifBlank { "未填写" },
-                            )
-                        }
-                        if (item.record.phoneTail.isNotBlank() ||
-                            item.record.phoneExt.isNotBlank()
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val reference = buildString {
-                                            if (item.record.phoneTail.isNotBlank()) {
-                                                append("尾号 ").append(item.record.phoneTail)
-                                            }
-                                            if (item.record.phoneExt.isNotBlank()) {
-                                                if (isNotEmpty()) append(" ")
-                                                append("分机 ").append(item.record.phoneExt)
-                                            }
-                                        }
-                                        copyToClipboard(context, reference)
-                                        Toast.makeText(
-                                            context,
-                                            "已复制：$reference",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    },
-                                    modifier = Modifier.testTag("detail_copy_phone"),
-                                    shape = RoundedCornerShape(10.dp),
-                                ) { Text("复制号码") }
-                                OutlinedButton(
-                                    onClick = {
-                                        val reference = buildString {
-                                            if (item.record.phoneTail.isNotBlank()) {
-                                                append("尾号 ").append(item.record.phoneTail)
-                                            }
-                                            if (item.record.phoneExt.isNotBlank()) {
-                                                if (isNotEmpty()) append(" ")
-                                                append("分机 ").append(item.record.phoneExt)
-                                            }
-                                        }
-                                        copyToClipboard(context, reference)
-                                        val dial = Intent(
-                                            Intent.ACTION_DIAL,
-                                            Uri.parse(
-                                                if (item.record.phoneExt.length >= 5) {
-                                                    "tel:${item.record.phoneExt}"
-                                                } else {
-                                                    "tel:"
-                                                },
-                                            ),
-                                        )
-                                        runCatching { context.startActivity(dial) }
-                                        Toast.makeText(
-                                            context,
-                                            "号码已复制，请在拨号盘粘贴分机",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
-                                    },
-                                    modifier = Modifier.testTag("detail_dial"),
-                                    shape = RoundedCornerShape(10.dp),
-                                ) { Text("去拨号") }
-                            }
+                        if (item.record.phoneTail.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    copyToClipboard(context, item.record.phoneTail)
+                                    Toast.makeText(
+                                        context,
+                                        "已复制尾号：${item.record.phoneTail}",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                                modifier = Modifier.testTag("detail_copy_phone"),
+                                shape = RoundedCornerShape(10.dp),
+                            ) { Text("复制尾号") }
                         }
 
-                        // "客户" group only renders when it carries real information; an unknown
-                        // attitude with no tags/notes is noise, not a section.
-                        val customerGroupHasContent = showEmptyDetailFields ||
-                            item.record.willComeDown != TriState.UNKNOWN ||
-                            item.record.deliveryMethod != DeliveryMethod.UNKNOWN ||
-                            item.record.personalityTags.isNotEmpty() ||
-                            item.record.personalityNote.isNotBlank()
-                        if (customerGroupHasContent) {
-                            Spacer(Modifier.height(20.dp))
-                            SectionHeader("客户")
-                            Spacer(Modifier.height(10.dp))
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                SemanticPill(
-                                    text = when (item.record.willComeDown) {
-                                        TriState.YES -> "会下楼"
-                                        TriState.NO -> "不会下楼"
-                                        TriState.UNKNOWN -> "下楼未知"
-                                    },
-                                    tone = if (item.record.willComeDown == TriState.YES) {
-                                        PillTone.PASS
-                                    } else {
-                                        PillTone.NEUTRAL
-                                    },
-                                    iconRes = R.drawable.ic_elevator,
-                                )
-                                if (item.record.deliveryMethod != DeliveryMethod.UNKNOWN) {
-                                    SemanticPill(
-                                        text = item.record.deliveryMethod.deliveryLabel(),
-                                        tone = PillTone.NEUTRAL,
-                                    )
-                                }
-                                item.record.personalityTags.forEach { tag ->
-                                    SemanticPill(text = tag, tone = PillTone.NEUTRAL)
-                                }
-                            }
-                            if (item.record.personalityNote.isNotBlank()) {
-                                Spacer(Modifier.height(8.dp))
-                                Text(item.record.personalityNote, style = MaterialTheme.typography.bodyLarge)
-                            }
-                        }
-
+                        // Old records carried their note in personalityNote; show either source.
+                        val note = item.record.remark.ifBlank { item.record.personalityNote }
                         Spacer(Modifier.height(20.dp))
                         SectionHeader("备注")
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = item.record.remark.ifBlank { "还没有备注" },
+                            text = note.ifBlank { "还没有备注" },
                             style = MaterialTheme.typography.bodyLarge,
-                            color = if (item.record.remark.isBlank()) {
+                            color = if (note.isBlank()) {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             } else {
                                 MaterialTheme.colorScheme.onSurface
@@ -638,18 +532,11 @@ fun RecordDetailScreen(
                                 shape = RoundedCornerShape(12.dp),
                             ) { Text("恢复记录") }
                         } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OutlinedButton(
-                                    onClick = { onEdit(item.record.id) },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(12.dp),
-                                ) { Text("编辑记录") }
-                                OutlinedButton(
-                                    onClick = { onDuplicate(item.record.id) },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(12.dp),
-                                ) { Text("再来一单") }
-                            }
+                            OutlinedButton(
+                                onClick = { onEdit(item.record.id) },
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                                shape = RoundedCornerShape(12.dp),
+                            ) { Text("编辑记录") }
                         }
 
                         Spacer(Modifier.height(20.dp))
@@ -704,79 +591,29 @@ fun RecordDetailScreen(
 @Composable
 private fun HeroCard(item: RecordWithAttachments) {
     val record = item.record
-    val status = LocalLouJiStatusColors.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            1.dp,
-            if (record.isWarning) status.danger.copy(alpha = 0.45f)
-            else MaterialTheme.colorScheme.outlineVariant,
-        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                StatusStamp(noStairs = record.noStairs, compact = false)
-                Spacer(Modifier.weight(1f))
-                if (record.accessCode.isNotBlank()) {
-                    CopyableCodeBadge(code = record.accessCode)
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = record.location,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(10.dp))
-            val hasPlace = record.floor.isNotBlank() || record.roomNo.isNotBlank()
-            Text(
-                text = if (hasPlace) placeDisplay(record.floor, record.roomNo) else "楼层 / 房号未填",
-                style = if (hasPlace) {
-                    MaterialTheme.typography.displayLarge.copy(
-                        fontFeatureSettings = TabularNumbers.fontFeatureSettings,
-                    )
-                } else {
-                    MaterialTheme.typography.titleMedium
-                },
-                fontWeight = FontWeight.Black,
-                color = if (hasPlace) MaterialTheme.colorScheme.onSurface
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(10.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (record.elevatorType != ElevatorType.UNKNOWN) {
-                    SemanticPill(
-                        text = record.elevatorType.elevatorLabel(),
-                        tone = if (record.elevatorType == ElevatorType.STAIRS_ONLY) {
-                            PillTone.CLIMB
-                        } else {
-                            PillTone.NEUTRAL
-                        },
-                        iconRes = R.drawable.ic_elevator,
-                    )
-                }
-                if (record.deliveryMethod != DeliveryMethod.UNKNOWN) {
-                    SemanticPill(
-                        text = record.deliveryMethod.deliveryLabel(),
-                        tone = PillTone.NEUTRAL,
-                    )
-                }
-                if (record.willComeDown == TriState.YES) {
-                    SemanticPill(text = "会下楼", tone = PillTone.PASS)
-                }
-                if (record.isWarning) {
-                    SemanticPill(text = "雷区", tone = PillTone.DANGER, iconRes = R.drawable.ic_warning)
-                }
+                StatusStamp(noStairs = record.noStairs, compact = false)
+                TrustListBadge(trustList = record.trustList)
             }
+            Spacer(Modifier.height(10.dp))
+            HighlightedLocationBadge(location = record.location, prominent = true)
+            Spacer(Modifier.height(10.dp))
+            HighlightedFloorRoomRow(
+                floor = record.floor,
+                roomNo = record.roomNo,
+                noStairs = record.noStairs,
+                prominent = true,
+            )
         }
     }
 }
@@ -784,18 +621,13 @@ private fun HeroCard(item: RecordWithAttachments) {
 private fun RecordWithAttachments.desensitisedShareText(): String {
     val record = this.record
     return buildString {
-        appendLine("【楼记】${record.location}")
+        appendLine("【用户记录表】${record.location}")
         if (record.floor.isNotBlank()) appendLine("楼层：${record.floor}")
-        if (record.accessCode.isNotBlank()) appendLine("门禁：${record.accessCode}")
         appendLine(
-            "爬楼：" + when (record.noStairs) {
-                TriState.YES -> "免爬"
-                TriState.NO -> "要爬"
-                TriState.UNKNOWN -> "待确认"
-            },
+            "爬楼：" + if (record.noStairs == TriState.YES) "免爬" else "要爬",
         )
         if (record.climbNote.isNotBlank()) appendLine("说明：${record.climbNote}")
-        appendLine("（已隐去订单号、手机尾号与房号）")
+        appendLine("（已隐去手机尾号与房号）")
     }.trim()
 }
 

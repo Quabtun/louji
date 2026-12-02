@@ -1,6 +1,7 @@
 package com.quabtun.louji.data
 
 import android.net.Uri
+import com.quabtun.louji.data.ai.AiExtractedRecord
 import com.quabtun.louji.model.MediaDraft
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,6 +19,7 @@ data class SharePayload(
     val imageUri: Uri? = null,
     val ocr: OcrResult? = null,
     val imageMedia: MediaDraft? = null,
+    val aiExtracted: AiExtractedRecord? = null,
 )
 
 /**

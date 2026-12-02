@@ -14,6 +14,35 @@ val keystoreProperties = Properties().apply {
     }
 }
 
+// AMap key comes from local.properties (git-ignored) or an environment variable; never hardcoded.
+val amapApiKey: String = run {
+    val local = Properties().apply {
+        val file = rootProject.file("local.properties")
+        if (file.exists()) {
+            file.inputStream().use { load(it) }
+        }
+    }
+    (local.getProperty("AMAP_API_KEY") ?: System.getenv("AMAP_API_KEY")).orEmpty().trim()
+}
+
+// The official Maven artifact is a JAR carrying lib/<abi>/*.so and assets/; AGP only packages
+// native libs and assets from source sets, so both are unpacked into generated source folders.
+val amapBundle: Configuration by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+
+val amapJniDir = layout.buildDirectory.dir("generated/amap/jniLibs")
+
+val extractAmapNative = tasks.register<Copy>("extractAmapNativeLibs") {
+    from(provider { zipTree(amapBundle.singleFile) }) {
+        include("lib/**")
+        eachFile { path = path.removePrefix("lib/") }
+        includeEmptyDirs = false
+    }
+    into(amapJniDir)
+}
+
 android {
     namespace = "com.quabtun.louji"
     compileSdk = 34
@@ -23,8 +52,8 @@ android {
         applicationId = "com.quabtun.louji"
         minSdk = 24
         targetSdk = 34
-        versionCode = 36
-        versionName = "2.3.0"
+        versionCode = 37
+        versionName = "2.4.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -35,6 +64,16 @@ android {
             "String",
             "UPDATE_API",
             "\"https://api.github.com/repos/Quabtun/louji/releases/latest\"",
+        )
+        // Only a boolean is exposed: the key itself stays in local.properties / the manifest.
+        manifestPlaceholders["AMAP_API_KEY"] = amapApiKey
+        buildConfigField("Boolean", "HAS_AMAP_KEY", (amapApiKey.isNotBlank()).toString())
+        // The bundled .so name tracks the AMap map version in the version catalog.
+        val amapMapVersion = libs.versions.amap.get().substringBefore("_")
+        buildConfigField(
+            "String",
+            "AMAP_NATIVE_LIB",
+            "\"AMapSDK_MAP_v${amapMapVersion.replace('.', '_')}\"",
         )
     }
 
@@ -77,6 +116,11 @@ android {
     }
 
     sourceSets {
+        getByName("main") {
+            // AGP packages the AMap JAR's assets/ as APK assets automatically; only the native
+            // libs under lib/<abi>/ need a real jniLibs folder.
+            jniLibs.srcDir(amapJniDir)
+        }
         getByName("androidTest").assets.srcDir("$projectDir/schemas")
     }
 
@@ -162,6 +206,8 @@ dependencies {
     implementation(libs.androidx.paging.runtime)
     implementation(libs.androidx.paging.compose)
     implementation(libs.androidx.room.paging)
+    implementation(libs.amap.sdk)
+    amapBundle(libs.amap.sdk)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
@@ -179,4 +225,11 @@ dependencies {
 
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
+}
+
+// Every variant needs the unpacked AMap native libs available before merging.
+tasks.configureEach {
+    if (name == "preBuild") {
+        dependsOn(extractAmapNative)
+    }
 }

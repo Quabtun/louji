@@ -22,7 +22,6 @@ data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val autoCheckUpdates: Boolean = true,
     val lastUpdateCheck: Long = 0L,
-    val appLockEnabled: Boolean = false,
     val onboardingSeen: Boolean = false,
     val backupReminderEnabled: Boolean = true,
     val lastBackupAt: Long = 0L,
@@ -50,7 +49,6 @@ class SettingsStore(private val context: Context) {
                 },
                 autoCheckUpdates = preferences[AUTO_CHECK_UPDATES] ?: true,
                 lastUpdateCheck = preferences[LAST_UPDATE_CHECK] ?: 0L,
-                appLockEnabled = preferences[APP_LOCK_ENABLED] ?: false,
                 onboardingSeen = preferences[ONBOARDING_SEEN] ?: false,
                 backupReminderEnabled = preferences[BACKUP_REMINDER_ENABLED] ?: true,
                 lastBackupAt = preferences[LAST_BACKUP_AT] ?: 0L,
@@ -75,10 +73,6 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setLastUpdateCheck(timestamp: Long) {
         context.settingsDataStore.edit { it[LAST_UPDATE_CHECK] = timestamp }
-    }
-
-    suspend fun setAppLockEnabled(enabled: Boolean) {
-        context.settingsDataStore.edit { it[APP_LOCK_ENABLED] = enabled }
     }
 
     suspend fun setOnboardingSeen(seen: Boolean) {
@@ -129,7 +123,6 @@ class SettingsStore(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val LAST_UPDATE_CHECK = longPreferencesKey("last_update_check")
-        val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
         val ONBOARDING_SEEN = booleanPreferencesKey("onboarding_seen")
         val BACKUP_REMINDER_ENABLED = booleanPreferencesKey("backup_reminder_enabled")
         val LAST_BACKUP_AT = longPreferencesKey("last_backup_at")

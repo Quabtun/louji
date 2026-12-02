@@ -1,12 +1,7 @@
 package com.quabtun.louji.ui.edit
 
 import android.Manifest
-import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
-import android.content.Intent
-import android.net.Uri
-import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,11 +32,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Create
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -55,7 +48,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -84,32 +76,26 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.quabtun.louji.R
 import com.quabtun.louji.data.LocalMediaStore
-import com.quabtun.louji.data.ShareIntake
 import com.quabtun.louji.model.AttachmentCategory
 import com.quabtun.louji.model.ClimbReasons
-import com.quabtun.louji.model.DeliveryMethod
-import com.quabtun.louji.model.ElevatorType
 import com.quabtun.louji.model.Gender
-import com.quabtun.louji.model.PersonalityTags
 import com.quabtun.louji.model.RecordDraft
+import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
 import com.quabtun.louji.model.categoryLabel
-import com.quabtun.louji.model.deliveryLabel
-import com.quabtun.louji.model.elevatorLabel
 import com.quabtun.louji.ui.camera.CameraCaptureScreen
+import com.quabtun.louji.ui.components.CompactSegmentedRow
 import com.quabtun.louji.ui.components.ConfirmDialog
-import com.quabtun.louji.ui.components.CopyableCodeBadge
 import com.quabtun.louji.ui.components.InfoBanner
 import com.quabtun.louji.ui.components.MediaTile
 import com.quabtun.louji.ui.components.PillTone
-import com.quabtun.louji.ui.components.RiskBanner
-import com.quabtun.louji.ui.components.SectionHeader
 import com.quabtun.louji.ui.components.SemanticPill
 import com.quabtun.louji.ui.components.TileSegmentedSelector
 import com.quabtun.louji.ui.theme.LocalLouJiStatusColors
 import com.quabtun.louji.util.ClipboardOrderParser
 import com.quabtun.louji.util.LocationHelper
 import com.quabtun.louji.util.ParsedOrder
+import com.quabtun.louji.util.placeDisplay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
@@ -118,22 +104,22 @@ fun RecordEditScreen(
     viewModel: RecordEditViewModel,
     mediaStore: LocalMediaStore,
     recordId: Long?,
-    duplicateId: Long?,
     initialLocation: String?,
-    shareIntake: ShareIntake,
+    initialLatitude: Double? = null,
+    initialLongitude: Double? = null,
+    initialTrustList: TrustList = TrustList.WHITELIST,
     autoPaste: Boolean,
     onBack: () -> Unit,
     onSaved: (Long) -> Unit,
+    onOpenExisting: (Long) -> Unit,
     onOpenAnnotate: (Long) -> Unit = {},
-    fullFormFields: Boolean = true,
     mediaProTools: Boolean = true,
 ) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val recentLocations by viewModel.recentLocations.collectAsStateWithLifecycle()
-    val buildingMatch by viewModel.buildingMatch.collectAsStateWithLifecycle()
-    val customerMatch by viewModel.customerMatch.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val statusColors = LocalLouJiStatusColors.current
     val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
 
     var showDiscardDialog by remember { mutableStateOf(false) }
@@ -149,16 +135,22 @@ fun RecordEditScreen(
     var pendingAfterApply by remember { mutableStateOf<(() -> Unit)?>(null) }
     var showCategorySheetFor by remember { mutableStateOf<Long?>(null) }
     var showPendingCategoryFor by remember { mutableStateOf<Int?>(null) }
-    var voiceFailed by remember { mutableStateOf(false) }
-    var expandedThisTime by remember { mutableStateOf(false) }
-    // "展开更多不常用字段（本次生效）": one-off escape hatch from simplified mode.
-    val effectiveFullFields = fullFormFields || expandedThisTime
     var annotatingPending by remember { mutableStateOf<com.quabtun.louji.model.MediaDraft?>(null) }
     val formScrollState = rememberScrollState()
     var autoPasted by remember { mutableStateOf(false) }
+    // Silent one-shot auto-locate for a brand-new blank form.
+    var autoLocated by remember { mutableStateOf(false) }
+    var locateByButton by remember { mutableStateOf(false) }
+    var showLocateChip by remember { mutableStateOf(false) }
 
-    LaunchedEffect(recordId, duplicateId, initialLocation) {
-        viewModel.initialize(recordId, duplicateId, initialLocation)
+    LaunchedEffect(recordId, initialLocation, initialLatitude, initialLongitude, initialTrustList) {
+        viewModel.initialize(
+            requestedRecordId = recordId,
+            initialLocation = initialLocation,
+            initialLatitude = initialLatitude,
+            initialLongitude = initialLongitude,
+            initialTrustList = initialTrustList,
+        )
     }
     LaunchedEffect(ui.message) {
         val message = ui.message
@@ -167,22 +159,57 @@ fun RecordEditScreen(
             viewModel.clearMessage()
         }
     }
+    LaunchedEffect(ui.initialized) {
+        if (!ui.initialized || autoLocated) return@LaunchedEffect
+        if (ui.isEditing) return@LaunchedEffect
+        if (!initialLocation.isNullOrBlank() || ui.draft.location.isNotBlank()) {
+            return@LaunchedEffect
+        }
+        // A coordinate handed over by the map tab is already the rider's chosen spot.
+        if (ui.draft.latitude != null && ui.draft.longitude != null) {
+            return@LaunchedEffect
+        }
+        autoLocated = true
+        if (LocationHelper.hasPermission(context)) {
+            locateByButton = false
+            locationRequestId++
+        } else {
+            // No permission yet: offer a one-tap chip instead of a system dialog on entry.
+            showLocateChip = true
+        }
+    }
     LaunchedEffect(locationRequestId) {
         if (locationRequestId == 0) return@LaunchedEffect
+        val previousLocation = viewModel.ui.value.draft.location
+        val explicit = locateByButton
+        locateByButton = false
         isLocating = true
         try {
             when (val result = LocationHelper.currentPlace(context)) {
                 is LocationHelper.Result.Success -> {
                     coordinateHint = null
-                    viewModel.setLocation(result.place)
+                    val current = viewModel.ui.value.draft.location
+                    if (explicit || current.isBlank() || current == previousLocation) {
+                        viewModel.setLocationWithCoordinates(
+                            result.place,
+                            result.latitude,
+                            result.longitude,
+                        )
+                    } else {
+                        // A slow async fix must never overwrite what the rider just typed.
+                        viewModel.setCoordinates(result.latitude, result.longitude)
+                    }
                 }
                 is LocationHelper.Result.CoordinatesOnly -> {
-                    // Keep the coordinates visible as a reference without polluting the field.
+                    // Keep the coordinates on the draft without polluting the place text.
+                    viewModel.setCoordinates(result.latitude, result.longitude)
                     coordinateHint = result.label
-                    snackbar.showSnackbar("暂未获取到中文地名，请手动输入或选常用位置")
+                    snackbar.showSnackbar("暂未获取到中文地名，已记录坐标，可手动填写位置")
                 }
-                LocationHelper.Result.PermissionMissing ->
+                LocationHelper.Result.PermissionMissing -> {
+                    showLocateChip = true
                     snackbar.showSnackbar("没有定位权限，手动填写位置即可")
+                }
                 LocationHelper.Result.LocationDisabled ->
                     snackbar.showSnackbar("系统定位已关闭，请打开定位或手动填写位置")
                 LocationHelper.Result.Timeout ->
@@ -225,6 +252,8 @@ fun RecordEditScreen(
         val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         if (granted) {
+            showLocateChip = false
+            locateByButton = true
             locationRequestId++
         } else {
             scope.launch { snackbar.showSnackbar("没有定位权限，手动填写位置即可") }
@@ -242,25 +271,6 @@ fun RecordEditScreen(
                 attach = true,
                 onParsed = { parsed -> requestApply(parsed, "识图") },
             )
-        }
-    }
-    val voiceLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val text = result.data
-                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()
-            if (!text.isNullOrBlank()) {
-                val parsed = ClipboardOrderParser.parse(text)
-                if (parsed.isEmpty) {
-                    // Pure free-form note: nothing to overwrite, just keep the spoken text.
-                    viewModel.applyVoiceRemarks(text)
-                    scope.launch { snackbar.showSnackbar("已记录语音内容") }
-                } else {
-                    requestApply(parsed, "语音") { viewModel.applyVoiceRemarks(text) }
-                }
-            }
         }
     }
 
@@ -288,12 +298,18 @@ fun RecordEditScreen(
             scope.launch { snackbar.showSnackbar("剪贴板没有文字或无法读取") }
             return
         }
-        val parsed = ClipboardOrderParser.parse(text)
-        if (parsed.isEmpty) {
-            scope.launch { snackbar.showSnackbar("没识别到订单信息，可手动填写") }
-            return
+        viewModel.parsePastedTextForFill(text) { result ->
+            val extracted = result.extracted
+            if (result.usedAi && extracted != null) {
+                viewModel.applyAiExtracted(extracted, overwrite = false)
+                return@parsePastedTextForFill
+            }
+            if (result.parsed.isEmpty) {
+                scope.launch { snackbar.showSnackbar("没识别到订单信息，可手动填写") }
+                return@parsePastedTextForFill
+            }
+            requestApply(result.parsed, "剪贴板")
         }
-        requestApply(parsed, "剪贴板")
     }
 
     LaunchedEffect(autoPaste, ui.initialized) {
@@ -371,26 +387,13 @@ fun RecordEditScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Box(modifier = Modifier.navigationBarsPadding().imePadding()) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        // Simplified mode still lets the rider reach the pro fields for one
-                        // session without leaving for Settings.
-                        if (!fullFormFields && !expandedThisTime) {
-                            TextButton(
-                                onClick = { expandedThisTime = true },
-                                modifier = Modifier
-                                    .align(Alignment.CenterHorizontally)
-                                    .testTag("expand_more_fields"),
-                            ) {
-                                Text("展开更多不常用字段（本次生效）")
-                            }
-                        }
-                        Button(
-                            onClick = { viewModel.save(onSaved) },
-                            enabled = !ui.saving,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 12.dp)
-                                .height(52.dp)
+                    Button(
+                        onClick = { viewModel.save(onSaved) },
+                        enabled = !ui.saving,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp)
+                            .height(52.dp)
                             .testTag("save_record"),
                         shape = RoundedCornerShape(12.dp),
                     ) {
@@ -401,7 +404,6 @@ fun RecordEditScreen(
                             )
                         } else {
                             Text("保存记录", fontWeight = FontWeight.SemiBold)
-                        }
                         }
                     }
                 }
@@ -424,67 +426,34 @@ fun RecordEditScreen(
                     .padding(top = 4.dp, bottom = 24.dp)
                     .testTag("form_scroll"),
             ) {
-                // ---- 3-tool workbench ----
-                Surface(
+                // ---- 10-second workbench: one compact row of two primary tools ----
+                val aiToolBusy = ui.aiAnalyzing || ui.recognizing
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = "10 秒填单",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ToolTile(
-                                label = "粘贴运单",
-                                caption = "剪贴板",
-                                icon = R.drawable.ic_export,
-                                modifier = Modifier.weight(1f).testTag("paste_order"),
-                                onClick = { pasteOrder() },
+                    ToolTile(
+                        label = if (ui.aiAnalyzing) "AI 分析中…" else "粘贴运单",
+                        icon = R.drawable.ic_export,
+                        modifier = Modifier.weight(1f).testTag("paste_order"),
+                        loading = ui.aiAnalyzing,
+                        enabled = !aiToolBusy,
+                        onClick = { pasteOrder() },
+                    )
+                    ToolTile(
+                        label = if (ui.recognizing) "识别中…" else "识图填单",
+                        icon = R.drawable.ic_gallery,
+                        modifier = Modifier.weight(1f).testTag("ocr_order"),
+                        loading = ui.recognizing,
+                        enabled = !aiToolBusy,
+                        onClick = {
+                            ocrLauncher.launch(
+                                PickVisualMediaRequest(
+                                    ActivityResultContracts.PickVisualMedia.ImageOnly,
+                                ),
                             )
-                            ToolTile(
-                                label = "识图填单",
-                                caption = "OCR + 挂图",
-                                icon = R.drawable.ic_gallery,
-                                modifier = Modifier.weight(1f).testTag("ocr_order"),
-                                onClick = {
-                                    ocrLauncher.launch(
-                                        PickVisualMediaRequest(
-                                            ActivityResultContracts.PickVisualMedia.ImageOnly,
-                                        ),
-                                    )
-                                },
-                            )
-                            // Voice dictation is a low-frequency power tool: only in full mode,
-                            // where it fills the advanced field set too.
-                            if (effectiveFullFields) {
-                                ToolTile(
-                                    label = "语音速记",
-                                    caption = "说出房号",
-                                    icon = R.drawable.ic_mic,
-                                    modifier = Modifier.weight(1f).testTag("voice_input"),
-                                    onClick = {
-                                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                            putExtra(
-                                                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                                                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
-                                            )
-                                            putExtra(RecognizerIntent.EXTRA_PROMPT, "说出位置、楼层和房号")
-                                        }
-                                        try {
-                                            voiceLauncher.launch(intent)
-                                        } catch (_: ActivityNotFoundException) {
-                                            voiceFailed = true
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                    }
+                        },
+                    )
                 }
 
                 if (ui.recognizedFields.isNotEmpty()) {
@@ -501,72 +470,109 @@ fun RecordEditScreen(
                     )
                 }
 
-                if (buildingMatch != null && ui.draft.location.isNotBlank()) {
-                    Spacer(Modifier.height(12.dp))
-                    val profile = buildingMatch!!
-                    InfoBanner(
-                        text = buildString {
-                            append("已有该楼栋攻略：")
-                            append(profile.elevatorType.elevatorLabel())
-                            if (profile.accessCode.isNotBlank()) append(" · 门禁 #${profile.accessCode}")
-                            if (profile.lockerInfo.isNotBlank()) {
-                                append(" · 柜点 ${profile.lockerInfo.take(20)}")
-                            }
-                            if (profile.accessTags.isNotEmpty()) {
-                                append(" · ").append(profile.accessTags.take(3).joinToString("/"))
-                            }
-                            if (profile.notes.isNotBlank()) {
-                                append(" · ").append(profile.notes.take(24))
-                            }
-                        },
-                        actionLabel = "一键带入",
-                        onAction = { viewModel.applyBuilding(profile) },
-                    )
-                }
-                customerMatch?.let { customer ->
-                    Spacer(Modifier.height(12.dp))
-                    if (customer.hasRisk) {
-                        RiskBanner(
-                            title = "历史雷区预警",
-                            body = buildString {
-                                append("已送 ${customer.total} 次")
-                                if (customer.tags.isNotEmpty()) {
-                                    append(" · ").append(customer.tags.joinToString(" / "))
-                                }
-                                if (customer.lastRemark.isNotBlank()) {
-                                    append(" · ").append(customer.lastRemark)
-                                }
-                            },
-                        )
-                    } else {
-                        InfoBanner(
-                            text = "熟客：已送 ${customer.total} 次 · 会下楼 ${customer.willComeDown} 次",
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(16.dp))
-                // ---- Card 1: decision ----
+                Spacer(Modifier.height(12.dp))
+                // ---- Card 1: climb decision (door state folded in) ----
                 FormCard(title = "爬楼决策") {
+                    val stairsSelected = ui.draft.noStairs != TriState.YES
                     TileSegmentedSelector(
                         options = listOf(
-                            TriState.YES to "免爬",
                             TriState.NO to "要爬",
-                            TriState.UNKNOWN to "待确认",
+                            TriState.YES to "免爬",
                         ),
-                        selected = ui.draft.noStairs,
+                        selected = if (stairsSelected) TriState.NO else TriState.YES,
                         onSelect = viewModel::setNoStairs,
+                        selectedContainerColor = if (stairsSelected) {
+                            statusColors.stairContainer
+                        } else {
+                            statusColors.noStairContainer
+                        },
+                        selectedContentColor = if (stairsSelected) {
+                            statusColors.onStairContainer
+                        } else {
+                            statusColors.onNoStairContainer
+                        },
+                        selectedBorderColor = if (stairsSelected) {
+                            statusColors.stair.copy(alpha = 0.55f)
+                        } else {
+                            statusColors.noStair.copy(alpha = 0.45f)
+                        },
                         testTagPrefix = "decision_tile",
                     )
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                            val doorColors = when (ui.draft.doorIntact) {
+                                TriState.NO -> statusColors.dangerContainer to
+                                    statusColors.onDangerContainer
+                                TriState.YES -> statusColors.noStairContainer to
+                                    statusColors.onNoStairContainer
+                                TriState.UNKNOWN -> MaterialTheme.colorScheme.surface to
+                                    MaterialTheme.colorScheme.onSurface
+                            }
+                            CompactSegmentedRow(
+                                label = "门状态",
+                                options = listOf(
+                                    TriState.YES to "完好",
+                                    TriState.NO to "有问题",
+                                    TriState.UNKNOWN to "未知",
+                                ),
+                                selected = ui.draft.doorIntact,
+                                onSelect = viewModel::setDoorIntact,
+                                testTagPrefix = "door",
+                                selectedContainerColor = doorColors.first,
+                                selectedContentColor = doorColors.second,
+                                selectedBorderColor = when (ui.draft.doorIntact) {
+                                    TriState.NO -> statusColors.danger.copy(alpha = 0.45f)
+                                    TriState.YES -> statusColors.noStair.copy(alpha = 0.45f)
+                                    TriState.UNKNOWN -> MaterialTheme.colorScheme.outline
+                                },
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 2.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                            )
+                            val aboveColors = when (ui.draft.canOpenFromAbove) {
+                                TriState.YES -> statusColors.noStairContainer to
+                                    statusColors.onNoStairContainer
+                                TriState.NO -> statusColors.stairContainer to
+                                    statusColors.onStairContainer
+                                TriState.UNKNOWN -> MaterialTheme.colorScheme.surface to
+                                    MaterialTheme.colorScheme.onSurface
+                            }
+                            CompactSegmentedRow(
+                                label = "上面开门",
+                                options = listOf(
+                                    TriState.YES to "能开",
+                                    TriState.NO to "不能开",
+                                    TriState.UNKNOWN to "未知",
+                                ),
+                                selected = ui.draft.canOpenFromAbove,
+                                onSelect = viewModel::setCanOpenFromAbove,
+                                testTagPrefix = "open_above",
+                                selectedContainerColor = aboveColors.first,
+                                selectedContentColor = aboveColors.second,
+                                selectedBorderColor = when (ui.draft.canOpenFromAbove) {
+                                    TriState.YES -> statusColors.noStair.copy(alpha = 0.45f)
+                                    TriState.NO -> statusColors.stair.copy(alpha = 0.45f)
+                                    TriState.UNKNOWN -> MaterialTheme.colorScheme.outline
+                                },
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        val presets = when (ui.draft.noStairs) {
-                            TriState.YES -> ClimbReasons.noStairs
-                            TriState.NO -> ClimbReasons.stairs
-                            else -> ClimbReasons.uncertain
+                        val presets = if (ui.draft.noStairs == TriState.YES) {
+                            ClimbReasons.noStairs
+                        } else {
+                            ClimbReasons.stairs
                         }
                         presets.forEach { reason ->
                             FilterChip(
@@ -594,15 +600,15 @@ fun RecordEditScreen(
                         label = { Text(climbNoteLabel(ui.draft.noStairs)) },
                         placeholder = { Text(climbNotePlaceholder(ui.draft.noStairs)) },
                         supportingText = { Text("选填 · ${ui.draft.climbNote.length}/300") },
-                        minLines = 2,
-                        maxLines = 4,
+                        minLines = 1,
+                        maxLines = 3,
                         shape = RoundedCornerShape(12.dp),
                     )
                 }
 
                 Spacer(Modifier.height(16.dp))
-                // ---- Card 2: place + access ----
-                FormCard(title = "位置、楼层与门禁") {
+                // ---- Card 2: place, room/floor, phone tail ----
+                FormCard(title = "位置与房号") {
                     OutlinedTextField(
                         value = ui.draft.location,
                         onValueChange = viewModel::setLocation,
@@ -621,15 +627,8 @@ fun RecordEditScreen(
                                 )
                             } else {
                                 IconButton(onClick = {
-                                    val fine = androidx.core.content.ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.ACCESS_FINE_LOCATION,
-                                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                                    val coarse = androidx.core.content.ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.ACCESS_COARSE_LOCATION,
-                                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                                    if (fine || coarse) {
+                                    locateByButton = true
+                                    if (LocationHelper.hasPermission(context)) {
                                         locationRequestId++
                                     } else {
                                         locationPermissionLauncher.launch(
@@ -648,6 +647,28 @@ fun RecordEditScreen(
                             }
                         },
                     )
+                    if (showLocateChip) {
+                        Spacer(Modifier.height(6.dp))
+                        TextButton(
+                            onClick = {
+                                locationPermissionLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.ACCESS_FINE_LOCATION,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                                    ),
+                                )
+                            },
+                            modifier = Modifier.testTag("enable_location"),
+                        ) { Text("开启定位自动填位置") }
+                    }
+                    if (ui.draft.latitude != null && ui.draft.longitude != null && !isLocating) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "已记录坐标",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LocalLouJiStatusColors.current.noStair,
+                        )
+                    }
                     if (recentLocations.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
                         Row(
@@ -671,58 +692,30 @@ fun RecordEditScreen(
                     }
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // 先输房号 → 自动带出楼层 → 不准再改，符合单手录单动线。
+                        OutlinedTextField(
+                            value = ui.draft.roomNo,
+                            onValueChange = viewModel::setRoomNo,
+                            modifier = Modifier.weight(1.3f).testTag("field_room"),
+                            label = { Text("房号") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                        )
                         OutlinedTextField(
                             value = ui.draft.floor,
                             onValueChange = viewModel::setFloor,
                             modifier = Modifier.weight(1f).testTag("field_floor"),
                             label = { Text("楼层") },
                             singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                        )
-                        OutlinedTextField(
-                            value = ui.draft.roomNo,
-                            onValueChange = viewModel::setRoomNo,
-                            modifier = Modifier.weight(1.4f).testTag("field_room"),
-                            label = { Text("房号") },
-                            singleLine = true,
+                            supportingText = if (ui.floorAutoFilledFromRoom) {
+                                { Text("已按房号首字自动填入，可直接修改") }
+                            } else {
+                                null
+                            },
                             shape = RoundedCornerShape(12.dp),
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        listOf("B1", "1", "2", "3", "4", "5", "6", "7").forEach { floor ->
-                            FilterChip(
-                                selected = ui.draft.floor == floor,
-                                onClick = { viewModel.setFloor(floor) },
-                                label = { Text(floor) },
-                            )
-                        }
-                    }
                     Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = ui.draft.accessCode,
-                        onValueChange = viewModel::setAccessCode,
-                        modifier = Modifier.fillMaxWidth().testTag("field_access_code"),
-                        label = { Text("门禁密码") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        leadingIcon = {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_key),
-                                contentDescription = null,
-                            )
-                        },
-                        trailingIcon = {
-                            if (ui.draft.accessCode.isNotBlank()) {
-                                CopyableCodeBadge(code = ui.draft.accessCode)
-                            }
-                        },
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    // 手机尾号 is high-frequency: always visible, even in simplified mode.
                     OutlinedTextField(
                         value = ui.draft.phoneTail,
                         onValueChange = viewModel::setPhoneTail,
@@ -733,195 +726,94 @@ fun RecordEditScreen(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         shape = RoundedCornerShape(12.dp),
                     )
-                    // 电梯 / 门锁 / 远程开门 / 楼栋同步 are hardware-profiling fields: they only
-                    // matter when the rider maintains the full building guide.
-                    if (effectiveFullFields) {
-                        Text("电梯类型", style = MaterialTheme.typography.labelMedium)
-                        Spacer(Modifier.height(6.dp))
-                        TileSegmentedSelector(
-                            options = ElevatorType.entries.map { it to it.elevatorLabel() },
-                            selected = ui.draft.elevatorType,
-                            onSelect = viewModel::setElevatorType,
-                            columns = 2,
-                            testTagPrefix = "elevator",
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text("门是否完好", style = MaterialTheme.typography.labelMedium)
-                        Spacer(Modifier.height(6.dp))
-                        TileSegmentedSelector(
-                            options = listOf(
-                                TriState.YES to "完好",
-                                TriState.NO to "有问题",
-                                TriState.UNKNOWN to "未知",
-                            ),
-                            selected = ui.draft.doorIntact,
-                            onSelect = viewModel::setDoorIntact,
-                            testTagPrefix = "door",
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text("上面能否开门", style = MaterialTheme.typography.labelMedium)
-                        Spacer(Modifier.height(6.dp))
-                        TileSegmentedSelector(
-                            options = listOf(
-                                TriState.YES to "能开门",
-                                TriState.NO to "不能开",
-                                TriState.UNKNOWN to "未知",
-                            ),
-                            selected = ui.draft.canOpenFromAbove,
-                            onSelect = viewModel::setCanOpenFromAbove,
-                            testTagPrefix = "open_above",
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "保存时同步更新楼栋攻略",
-                                modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Switch(
-                                checked = ui.syncBuildingProfile,
-                                onCheckedChange = viewModel::setSyncBuildingProfile,
-                            )
-                        }
-                    }
                 }
 
                 Spacer(Modifier.height(16.dp))
-                // ---- Card 3: customer (advanced; hidden in simplified mode) ----
-                if (effectiveFullFields) {
-                    FormCard(title = "客户与交付") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = ui.draft.phoneExt,
-                            onValueChange = viewModel::setPhoneExt,
-                            modifier = Modifier.fillMaxWidth().testTag("field_ext"),
-                            label = { Text("分机号") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            shape = RoundedCornerShape(12.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Text("性别", style = MaterialTheme.typography.labelMedium)
-                    Spacer(Modifier.height(6.dp))
-                    TileSegmentedSelector(
-                        options = listOf(Gender.MALE to "男", Gender.FEMALE to "女", Gender.UNKNOWN to "未知"),
+                // ---- Card 3: customer + remark (promoted to always visible) ----
+                FormCard(title = "客户与备注") {
+                    val whitelisted = ui.draft.trustList == TrustList.WHITELIST
+                    CompactSegmentedRow(
+                        label = "名单分类",
+                        options = listOf(
+                            TrustList.WHITELIST to "白名单",
+                            TrustList.BLACKLIST to "黑名单",
+                        ),
+                        selected = ui.draft.trustList,
+                        onSelect = viewModel::setTrustList,
+                        testTagPrefix = "trust_list",
+                        selectedContainerColor = if (whitelisted) {
+                            statusColors.noStairContainer
+                        } else {
+                            statusColors.dangerContainer
+                        },
+                        selectedContentColor = if (whitelisted) {
+                            statusColors.onNoStairContainer
+                        } else {
+                            statusColors.onDangerContainer
+                        },
+                        selectedBorderColor = if (whitelisted) {
+                            statusColors.noStair.copy(alpha = 0.45f)
+                        } else {
+                            statusColors.danger.copy(alpha = 0.45f)
+                        },
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 2.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                    )
+                    CompactSegmentedRow(
+                        label = "性别",
+                        options = listOf(
+                            Gender.MALE to "男",
+                            Gender.FEMALE to "女",
+                            Gender.UNKNOWN to "未知",
+                        ),
                         selected = ui.draft.gender,
                         onSelect = viewModel::setGender,
                         testTagPrefix = "gender",
                     )
-                    Spacer(Modifier.height(10.dp))
-                    Text("客户会下楼吗", style = MaterialTheme.typography.labelMedium)
-                    Spacer(Modifier.height(6.dp))
-                    TileSegmentedSelector(
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 2.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                    )
+                    val comeDownColors = if (ui.draft.willComeDown == TriState.YES) {
+                        statusColors.noStairContainer to statusColors.onNoStairContainer
+                    } else {
+                        MaterialTheme.colorScheme.surface to MaterialTheme.colorScheme.onSurface
+                    }
+                    CompactSegmentedRow(
+                        label = "会下楼吗",
                         options = listOf(
-                            TriState.YES to "会下楼",
+                            TriState.YES to "会",
                             TriState.NO to "不会",
                             TriState.UNKNOWN to "未知",
                         ),
                         selected = ui.draft.willComeDown,
                         onSelect = viewModel::setWillComeDown,
                         testTagPrefix = "come_down",
+                        selectedContainerColor = comeDownColors.first,
+                        selectedContentColor = comeDownColors.second,
+                        selectedBorderColor = if (ui.draft.willComeDown == TriState.YES) {
+                            statusColors.noStair.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.outline
+                        },
                     )
-                    Spacer(Modifier.height(10.dp))
-                    Text("交付偏好", style = MaterialTheme.typography.labelMedium)
-                    Spacer(Modifier.height(6.dp))
-                    TileSegmentedSelector(
-                        options = listOf(
-                            DeliveryMethod.DOORSTEP to "放门口",
-                            DeliveryMethod.COME_DOWN to "下楼拿",
-                            DeliveryMethod.LOCKER to "外卖柜",
-                            DeliveryMethod.HAND_TO_HAND to "当面交",
-                        ),
-                        selected = ui.draft.deliveryMethod,
-                        onSelect = viewModel::setDeliveryMethod,
-                        columns = 2,
-                        testTagPrefix = "delivery",
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = LocalLouJiStatusColors.current.dangerContainer,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_warning),
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = LocalLouJiStatusColors.current.danger,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "标记为避坑 / 雷区记录",
-                                modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = LocalLouJiStatusColors.current.onDangerContainer,
-                            )
-                            Switch(
-                                checked = ui.draft.isWarning,
-                                onCheckedChange = viewModel::setWarning,
-                                modifier = Modifier.testTag("warning_switch"),
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PersonalityTags.presets.forEach { tag ->
-                            FilterChip(
-                                selected = tag in ui.draft.personalityTags,
-                                onClick = { viewModel.toggleTag(tag) },
-                                label = { Text(tag) },
-                                modifier = Modifier.testTag("tag_$tag"),
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = ui.draft.personalityNote,
-                        onValueChange = viewModel::setPersonalityNote,
-                        modifier = Modifier.fillMaxWidth().testTag("field_note"),
-                        label = { Text("性格备注") },
-                        supportingText = { Text("选填 · ${ui.draft.personalityNote.length}/200") },
-                        minLines = 2,
-                        maxLines = 3,
-                        shape = RoundedCornerShape(12.dp),
-                    )
-                    }
-                }
-
-                Spacer(Modifier.height(16.dp))
-                // ---- Card 4: order + remark ----
-                FormCard(title = "订单与备注") {
-                    if (effectiveFullFields) {
-                        OutlinedTextField(
-                            value = ui.draft.orderNo,
-                            onValueChange = viewModel::setOrderNo,
-                            modifier = Modifier.fillMaxWidth().testTag("field_order"),
-                            label = { Text("订单号") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                        )
-                        Spacer(Modifier.height(10.dp))
-                    }
+                    Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = ui.draft.remark,
                         onValueChange = viewModel::setRemark,
                         modifier = Modifier.fillMaxWidth().testTag("field_remark"),
-                        label = { Text("通用备注") },
+                        label = { Text("备注") },
                         supportingText = { Text("选填 · ${ui.draft.remark.length}/300") },
-                        minLines = 2,
-                        maxLines = 4,
+                        minLines = 1,
+                        maxLines = 3,
                         shape = RoundedCornerShape(12.dp),
                     )
                 }
 
                 Spacer(Modifier.height(16.dp))
-                // ---- Card 5: media ----
+                // ---- Card 4: media ----
                 FormCard(title = "现场影像") {
                     if (ui.existingMedia.isNotEmpty()) {
                         FlowRow(
@@ -1134,15 +1026,6 @@ fun RecordEditScreen(
         )
     }
 
-    if (voiceFailed) {
-        AlertDialog(
-            onDismissRequest = { voiceFailed = false },
-            title = { Text("没有可用的语音识别") },
-            text = { Text("这台设备没有语音识别引擎，请改用粘贴或手动填写。") },
-            confirmButton = { TextButton(onClick = { voiceFailed = false }) { Text("知道了") } },
-        )
-    }
-
     pendingPaste?.let { parsed ->
         AlertDialog(
             onDismissRequest = {
@@ -1189,6 +1072,46 @@ fun RecordEditScreen(
         )
     }
 
+    ui.duplicateConflict?.let { conflict ->
+        val listLabel = if (conflict.trustList == TrustList.WHITELIST) "白名单" else "黑名单"
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissDuplicateConflict() },
+            title = { Text("已存在相同记录") },
+            text = {
+                Column {
+                    Text(
+                        text = "该位置与房号已在「$listLabel」中记录过，无需重复记录。",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "位置：${conflict.location.ifBlank { "未填写" }}",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        text = "楼层 / 房号：${placeDisplay(conflict.floor, conflict.roomNo)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.dismissDuplicateConflict()
+                        viewModel.discard()
+                        onOpenExisting(conflict.recordId)
+                    },
+                    modifier = Modifier.testTag("open_existing_record"),
+                ) { Text("查看已有记录") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissDuplicateConflict() }) {
+                    Text("返回修改")
+                }
+            },
+        )
+    }
+
     showCategorySheetFor?.let { attachmentId ->
         CategoryDialog(
             onDismiss = { showCategorySheetFor = null },
@@ -1213,43 +1136,45 @@ fun RecordEditScreen(
 @Composable
 private fun ToolTile(
     label: String,
-    caption: String,
     icon: Int,
     modifier: Modifier = Modifier,
+    loading: Boolean = false,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Surface(
         onClick = onClick,
-        // min height instead of a fixed one, so 2.0× font can wrap instead of clipping.
-        modifier = modifier.heightIn(min = 68.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = modifier.heightIn(min = 40.dp),
+        enabled = enabled,
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
         ) {
-            Icon(
-                painter = painterResource(icon),
-                contentDescription = null,
-                modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.primary,
-            )
-            Spacer(Modifier.height(4.dp))
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                Icon(
+                    painter = painterResource(icon),
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            )
-            Text(
-                text = caption,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -1304,17 +1229,15 @@ private fun CategoryDialog(onDismiss: () -> Unit, onPick: (AttachmentCategory) -
     )
 }
 
-private fun climbNoteLabel(noStairs: TriState): String = when (noStairs) {
-    TriState.YES -> "为什么不用爬楼"
-    TriState.NO -> "为什么要爬楼"
-    TriState.UNKNOWN -> "爬楼情况说明"
-}
+private fun climbNoteLabel(noStairs: TriState): String =
+    if (noStairs == TriState.YES) "为什么不用爬楼" else "为什么要爬楼"
 
-private fun climbNotePlaceholder(noStairs: TriState): String = when (noStairs) {
-    TriState.YES -> "如：电梯直达 / 客户下楼拿"
-    TriState.NO -> "如：老小区无电梯 / 电梯坏了"
-    TriState.UNKNOWN -> "先去楼下看看，回来再补"
-}
+private fun climbNotePlaceholder(noStairs: TriState): String =
+    if (noStairs == TriState.YES) {
+        "如：电梯直达 / 客户下楼拿"
+    } else {
+        "如：老小区无电梯 / 电梯坏了"
+    }
 
 /** Human-readable diff of filled fields the incoming parse would replace. */
 internal fun RecordDraft.pendingDiff(parsed: ParsedOrder): List<String> = buildList {
@@ -1325,19 +1248,13 @@ internal fun RecordDraft.pendingDiff(parsed: ParsedOrder): List<String> = buildL
         }
     }
     cmp("位置", location, parsed.location)
-    cmp("订单号", orderNo, parsed.orderNo)
     cmp("尾号", phoneTail, parsed.phoneTail)
-    cmp("分机号", phoneExt, parsed.phoneExt)
     cmp("楼层", floor, parsed.floor)
     cmp("房号", roomNo, parsed.roomNo)
-    parsed.deliveryMethod?.takeIf { it != DeliveryMethod.UNKNOWN }?.let { incoming ->
-        if (deliveryMethod != DeliveryMethod.UNKNOWN && deliveryMethod != incoming) {
-            add("· 交付方式：${deliveryMethod.deliveryLabel()} → ${incoming.deliveryLabel()}")
-        }
-    }
 }
 
-/** "已提取：位置 · 房号 · 尾号" plus a red reminder for required fields the parse missed. */@Composable
+/** "已提取：位置 · 房号 · 尾号" plus a red reminder for required fields the parse missed. */
+@Composable
 private fun RecognitionSummary(fields: List<String>, draft: RecordDraft) {
     val status = LocalLouJiStatusColors.current
     val missing = buildList {

@@ -19,6 +19,7 @@ import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
+import com.quabtun.louji.BuildConfig
 import androidx.camera.video.Recorder
 import androidx.camera.video.Recording
 import androidx.camera.video.VideoCapture
@@ -176,11 +177,9 @@ fun CameraCaptureScreen(
     LaunchedEffect(hasCameraPermission, useFront) {
         if (!hasCameraPermission) return@LaunchedEffect
         try {
-            Log.d("LouJiCamera", "binding camera, permission=$hasCameraPermission")
             val provider = withContext(Dispatchers.IO) {
                 ProcessCameraProvider.getInstance(context).get(20, TimeUnit.SECONDS)
             }
-            Log.d("LouJiCamera", "provider ready")
             withContext(Dispatchers.Main.immediate) {
                 cameraProvider = provider
                 frontAvailable = runCatching {
@@ -222,10 +221,11 @@ fun CameraCaptureScreen(
                 videoCapture = video
                 camera = boundCamera
                 error = null
-                Log.d("LouJiCamera", "camera bound")
             }
         } catch (throwable: Throwable) {
-            Log.e("LouJiCamera", "camera binding failed", throwable)
+            if (BuildConfig.DEBUG) {
+                Log.e("LouJiCamera", throwable.javaClass.name)
+            }
             error = "相机不可用：${throwable.message ?: "初始化失败"}"
         }
     }

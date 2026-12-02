@@ -40,6 +40,11 @@ data class BackupRecord(
     val deliveryMethod: String = "UNKNOWN",
     val isWarning: Boolean = false,
     val deletedAt: Long = 0,
+    // 2.4 fields — defaulted so older backups keep deserializing.
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    // 2.5 field — older backups default to the white list.
+    val trustList: String = "WHITELIST",
 )
 
 @Serializable
