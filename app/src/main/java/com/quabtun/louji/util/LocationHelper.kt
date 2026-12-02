@@ -33,6 +33,7 @@ object LocationHelper {
             val place: String,
             val latitude: Double,
             val longitude: Double,
+            val city: String? = null,
         ) : Result
 
         /** Coordinates are known but the device has no usable geocoder (common without GMS). */
@@ -68,7 +69,7 @@ object LocationHelper {
         // geocoder often cannot, especially on devices without Google services.
         val amapFix = amapCurrentPlace(context)
         amapFix?.place?.let { place ->
-            return Result.Success(place, amapFix.latitude, amapFix.longitude)
+            return Result.Success(place, amapFix.latitude, amapFix.longitude, amapFix.city)
         }
 
         val manager = context.getSystemService(LocationManager::class.java)
@@ -131,6 +132,7 @@ object LocationHelper {
         val place: String?,
         val latitude: Double,
         val longitude: Double,
+        val city: String? = null,
     ) {
         fun toCoordinatesOnly(): Result = Result.CoordinatesOnly(
             label = coordinateLabel(latitude, longitude),
@@ -163,6 +165,10 @@ object LocationHelper {
                                 setOnceLocationLatest(true)
                                 setNeedAddress(true)
                                 setHttpTimeOut(AMAP_TIMEOUT_MS)
+                                // 禁止返回上次送单的陈旧缓存位置，避免把历史 GPS 误当当前位置。
+                                isLocationCacheEnable = false
+                                // 开启传感器提升朝向与定位精度。
+                                isSensorEnable = true
                             }
                             locationClient.setLocationOption(option)
                             locationClient.setLocationListener { location ->
@@ -171,6 +177,8 @@ object LocationHelper {
                                         place = amapPlaceName(location),
                                         latitude = location.latitude,
                                         longitude = location.longitude,
+                                        city = location.city?.trim()
+                                            ?.takeIf { it.isNotEmpty() },
                                     )
                                 } else {
                                     null
@@ -295,12 +303,15 @@ object LocationHelper {
 
     @Suppress("DEPRECATION")
     private fun resolvePlace(context: Context, location: Location): Result {
-        val name = runCatching {
+        // 系统 LocationManager 给出的是 WGS-84，统一转为 GCJ-02 后再入库，保证与高德地图一致。
+        val gcj = CoordinateConverter.wgs84ToGcj02(location.latitude, location.longitude)
+        val address = runCatching {
             if (!Geocoder.isPresent()) return@runCatching null
             Geocoder(context, Locale.CHINA)
                 .getFromLocation(location.latitude, location.longitude, 1)
                 ?.firstOrNull()
-        }.getOrNull()?.let { item ->
+        }.getOrNull()
+        val name = address?.let { item ->
             listOfNotNull(item.subLocality, item.thoroughfare, item.featureName)
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
@@ -309,11 +320,12 @@ object LocationHelper {
                 .takeIf { it.isNotBlank() }
         }
         if (name != null) {
-            return Result.Success(name.take(60), location.latitude, location.longitude)
+            val city = address.locality?.trim()?.takeIf { it.isNotEmpty() }
+            return Result.Success(name.take(60), gcj.first, gcj.second, city)
         }
         // Never put raw coordinates into the building-name field: it would pollute the library.
-        val label = coordinateLabel(location.latitude, location.longitude)
-        return Result.CoordinatesOnly(label, location.latitude, location.longitude)
+        val label = coordinateLabel(gcj.first, gcj.second)
+        return Result.CoordinatesOnly(label, gcj.first, gcj.second)
     }
 
     private const val RECENT_LAST_KNOWN_MS = 2 * 60 * 1000L

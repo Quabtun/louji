@@ -35,13 +35,14 @@ class AppViewModelFactory(private val container: AppContainer) : ViewModelProvid
                 container.orderTextRecognizer,
                 container.shareIntake,
                 container.aiOrderAnalyzer,
+                container.addressGeocoder,
             ) as T
 
         modelClass.isAssignableFrom(RecordDetailViewModel::class.java) ->
             RecordDetailViewModel(container.repository, container.deleteUndo) as T
 
         modelClass.isAssignableFrom(MapViewModel::class.java) ->
-            MapViewModel(container.repository) as T
+            MapViewModel(container.repository, container.addressGeocoder) as T
 
         modelClass.isAssignableFrom(MediaViewerViewModel::class.java) ->
             MediaViewerViewModel(container.repository) as T

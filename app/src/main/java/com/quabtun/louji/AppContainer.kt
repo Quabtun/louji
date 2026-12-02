@@ -14,6 +14,7 @@ import com.quabtun.louji.data.ai.AiConfigStore
 import com.quabtun.louji.data.ai.AiOrderAnalyzer
 import com.quabtun.louji.data.db.LouJiDatabase
 import com.quabtun.louji.update.GitHubUpdater
+import com.quabtun.louji.util.AddressGeocoder
 
 class AppContainer(private val context: Context) {
     val appContext: Context get() = context
@@ -21,7 +22,8 @@ class AppContainer(private val context: Context) {
     val database: LouJiDatabase = LouJiDatabase.build(context)
     val mediaStore = LocalMediaStore(context)
     val repository = RecordRepository(database, mediaStore)
-    val orderAutoSaver = OrderAutoSaver(repository, mediaStore)
+    val addressGeocoder = AddressGeocoder(context)
+    val orderAutoSaver = OrderAutoSaver(repository, mediaStore, addressGeocoder)
     val settings = SettingsStore(context)
     val backup = BackupManager(context, repository, mediaStore)
     val updater = GitHubUpdater(context)

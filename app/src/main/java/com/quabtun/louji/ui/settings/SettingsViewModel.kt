@@ -17,6 +17,7 @@ import com.quabtun.louji.data.ai.AiUrlValidator
 import com.quabtun.louji.data.db.RecordWithAttachments
 import com.quabtun.louji.model.AttachmentCategory
 import com.quabtun.louji.model.MediaDraft
+import com.quabtun.louji.model.RecordDraft
 import com.quabtun.louji.model.ThemeMode
 import com.quabtun.louji.model.TrustList
 import kotlinx.coroutines.Dispatchers
@@ -269,8 +270,11 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
                         }
                     }
                     try {
+                        // 保存前按提取的 location 文字解析地图坐标（复用同址精调坐标优先，
+                        // 否则隐私门禁后正向地理编码），确保 AI 快速入库一保存就精准落在地图上。
+                        val locatedDraft = resolveDraftCoordinates(draft)
                         val id = container.repository.save(
-                            draft = draft,
+                            draft = locatedDraft,
                             recordId = null,
                             pendingMedia = listOfNotNull(media),
                             syncBuildingProfile = false,
@@ -294,6 +298,26 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         aiIngestJob?.cancel()
         aiIngestJob = null
         _aiIngest.value = AiIngestUiState.Idle
+    }
+
+    /** 保存前按提取的 location 文字解析地图坐标：同址精调坐标优先，否则隐私门禁后正向地理编码。 */
+    private suspend fun resolveDraftCoordinates(draft: RecordDraft): RecordDraft {
+        val location = draft.location.trim()
+        if (location.isBlank() || location == OrderAutoSaver.UNKNOWN_LOCATION) return draft
+        val reusable = runCatching {
+            container.repository.findReusableCoordinates(location)
+        }.getOrNull()
+        if (reusable != null) {
+            return draft.copy(latitude = reusable.first, longitude = reusable.second)
+        }
+        val resolved = runCatching {
+            container.addressGeocoder.resolve(location)
+        }.getOrNull()
+        return if (resolved != null) {
+            draft.copy(latitude = resolved.latitude, longitude = resolved.longitude)
+        } else {
+            draft
+        }
     }
 
     private fun recordLabel(location: String, floor: String, roomNo: String): String = buildString {

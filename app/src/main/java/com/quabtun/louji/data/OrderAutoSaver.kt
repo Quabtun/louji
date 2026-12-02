@@ -11,6 +11,7 @@ import com.quabtun.louji.model.OrderInference
 import com.quabtun.louji.model.RecordDraft
 import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
+import com.quabtun.louji.util.AddressGeocoder
 import com.quabtun.louji.util.ClipboardOrderParser
 import com.quabtun.louji.util.ParsedOrder
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +25,7 @@ import kotlinx.coroutines.withContext
 class OrderAutoSaver(
     private val repository: RecordRepository,
     private val mediaStore: LocalMediaStore,
+    private val addressGeocoder: AddressGeocoder? = null,
 ) {
 
     data class Saved(
@@ -72,6 +74,20 @@ class OrderAutoSaver(
             floor = floor,
             rawText = rawText,
         )
+        // 按提取的 location 文字解析地图坐标（先复用同址精调坐标，否则隐私门禁后正向地理编码），
+        // 绝不再把骑手当前 GPS 误当订单地址。
+        val reusable = if (location.isNotBlank() && location != UNKNOWN_LOCATION) {
+            repository.findReusableCoordinates(location)
+        } else {
+            null
+        }
+        val resolved = if (reusable == null &&
+            location.isNotBlank() && location != UNKNOWN_LOCATION
+        ) {
+            runCatching { addressGeocoder?.resolve(location) }.getOrNull()
+        } else {
+            null
+        }
         val draft = RecordDraft(
             location = location,
             orderNo = parsed.orderNo.orEmpty().trim(),
@@ -111,6 +127,8 @@ class OrderAutoSaver(
             elevatorType = building?.elevatorType ?: ElevatorType.UNKNOWN,
             deliveryMethod = parsed.deliveryMethod ?: DeliveryMethod.UNKNOWN,
             trustList = aiExtracted?.trustList ?: trustList,
+            latitude = reusable?.first ?: resolved?.latitude,
+            longitude = reusable?.second ?: resolved?.longitude,
         )
 
         // Cross-ledger dedup runs before any media is copied so a duplicate leaves no orphan file.

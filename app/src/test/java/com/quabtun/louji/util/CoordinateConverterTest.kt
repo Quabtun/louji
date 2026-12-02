@@ -1,0 +1,66 @@
+package com.quabtun.louji.util
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.asin
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+class CoordinateConverterTest {
+
+    private fun distanceMeters(
+        lat1: Double, lng1: Double, lat2: Double, lng2: Double,
+    ): Double {
+        val radLat1 = Math.toRadians(lat1)
+        val radLat2 = Math.toRadians(lat2)
+        val dLat = radLat2 - radLat1
+        val dLng = Math.toRadians(lng2 - lng1)
+        val a = sin(dLat / 2) * sin(dLat / 2) +
+            cos(radLat1) * cos(radLat2) * sin(dLng / 2) * sin(dLng / 2)
+        return 2 * 6_371_000.0 * asin(sqrt(a.coerceIn(0.0, 1.0)))
+    }
+
+    @Test
+    fun convertsChinaCoordinatesWithReasonableOffset() {
+        val shanghai = CoordinateConverter.wgs84ToGcj02(31.2304, 121.4737)
+        val shanghaiOffset = distanceMeters(31.2304, 121.4737, shanghai.first, shanghai.second)
+        assertTrue("上海偏移应在 200–700m，实际 ${shanghaiOffset}", shanghaiOffset in 200.0..700.0)
+        assertTrue(shanghai.first in 30.0..33.0)
+        assertTrue(shanghai.second in 120.0..123.0)
+
+        val beijing = CoordinateConverter.wgs84ToGcj02(39.9087, 116.3975)
+        val beijingOffset = distanceMeters(39.9087, 116.3975, beijing.first, beijing.second)
+        assertTrue("北京偏移应在 200–700m，实际 ${beijingOffset}", beijingOffset in 200.0..700.0)
+        assertTrue(beijing.first in 38.0..41.0)
+        assertTrue(beijing.second in 115.0..118.0)
+    }
+
+    @Test
+    fun leavesOverseasCoordinatesUntouched() {
+        val tokyo = CoordinateConverter.wgs84ToGcj02(35.6762, 139.6503)
+        assertEquals(35.6762, tokyo.first, 1e-9)
+        assertEquals(139.6503, tokyo.second, 1e-9)
+
+        val nyc = CoordinateConverter.wgs84ToGcj02(40.7128, -74.0060)
+        assertEquals(40.7128, nyc.first, 1e-9)
+        assertEquals(-74.0060, nyc.second, 1e-9)
+    }
+
+    @Test
+    fun normalizesAddressQueryCandidates() {
+        assertEquals(
+            listOf("阳光花园 3栋2单元", "阳光花园"),
+            CoordinateConverter.normalizeAddressQueryCandidates("阳光花园 3栋2单元"),
+        )
+        assertEquals(
+            listOf("万科城5号楼", "万科城"),
+            CoordinateConverter.normalizeAddressQueryCandidates("万科城5号楼"),
+        )
+        assertEquals(
+            listOf("人民广场"),
+            CoordinateConverter.normalizeAddressQueryCandidates("人民广场"),
+        )
+    }
+}

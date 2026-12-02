@@ -162,6 +162,21 @@ interface RecordDao {
     @Query("UPDATE records SET latitude = :latitude, longitude = :longitude, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateCoordinates(id: Long, latitude: Double, longitude: Double, updatedAt: Long)
 
+    /** 拖动地图修改位置：可选同步更新位置文字。 */
+    @Query(
+        """
+        UPDATE records SET location = :location, latitude = :latitude, longitude = :longitude,
+        updatedAt = :updatedAt WHERE id = :id
+        """,
+    )
+    suspend fun updateLocationAndCoordinates(
+        id: Long,
+        location: String,
+        latitude: Double,
+        longitude: Double,
+        updatedAt: Long,
+    )
+
     @Transaction
     @Query("SELECT * FROM records WHERE id = :id")
     suspend fun getRecord(id: Long): RecordWithAttachments?

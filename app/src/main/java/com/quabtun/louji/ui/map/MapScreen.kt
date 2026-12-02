@@ -19,6 +19,7 @@ import android.hardware.SensorManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -56,6 +57,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -172,7 +174,7 @@ fun MapScreen(
     // 记录表/详情页跳入地图：聚焦该记录（无坐标则自动解析或进入点选绑定），随后清空请求。
     LaunchedEffect(focusRecordId, focusRecordTick) {
         if (focusRecordId != null) {
-            viewModel.focusRecordFromLedger(context, focusRecordId)
+            viewModel.focusRecordFromLedger(focusRecordId)
             onFocusRecordConsumed()
         }
     }
@@ -293,6 +295,7 @@ private fun BoxScope.MapCanvas(
     var mapLoaded by remember(mapView) { mutableStateOf(false) }
     // Live tilt/bearing mirrored from the camera so toolbar controls stay in sync with gestures.
     var mapBearing by remember { mutableStateOf(0f) }
+    var mapCenter by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var syncingPerspective by remember { mutableStateOf(false) }
     val deviceAzimuth = rememberDeviceAzimuth(context, lifecycleOwner)
     if (mapView == null) {
@@ -358,6 +361,15 @@ private fun BoxScope.MapCanvas(
         modifier = Modifier.fillMaxSize().testTag("map_canvas"),
     )
 
+    // 拖动调整模式下地图正中央的选点大头针：针尖精确落在中心点，拖动时轻抬、松手回落。
+    ui.adjustingLocation?.let { adjust ->
+        AdjustCenterPin(
+            isDragging = adjust.isDragging,
+            modifier = Modifier.align(Alignment.Center),
+            color = statusColors.info,
+        )
+    }
+
     LaunchedEffect(mapView, mapReady) {
         if (!mapReady) return@LaunchedEffect
         val aMap = runCatching { mapView.map }.getOrNull() ?: return@LaunchedEffect
@@ -372,6 +384,13 @@ private fun BoxScope.MapCanvas(
         aMap.setOnCameraChangeListener(object : AMap.OnCameraChangeListener {
             override fun onCameraChange(position: CameraPosition) {
                 mapBearing = position.bearing
+                mapCenter = position.target.latitude to position.target.longitude
+                if (viewModel.ui.value.adjustingLocation != null) {
+                    viewModel.onAdjustCameraMoving(
+                        position.target.latitude,
+                        position.target.longitude,
+                    )
+                }
                 if (syncingPerspective) return
                 val current = viewModel.ui.value.perspective
                 val tilt = position.tilt
@@ -383,7 +402,15 @@ private fun BoxScope.MapCanvas(
                 if (next != null) viewModel.setPerspective(next)
             }
 
-            override fun onCameraChangeFinish(position: CameraPosition) = Unit
+            override fun onCameraChangeFinish(position: CameraPosition) {
+                if (viewModel.ui.value.adjustingLocation != null) {
+                    viewModel.onAdjustCameraSettled(
+                        context,
+                        position.target.latitude,
+                        position.target.longitude,
+                    )
+                }
+            }
         })
         aMap.setOnMarkerClickListener { marker ->
             searchPanelOpen = false
@@ -497,6 +524,7 @@ private fun BoxScope.MapCanvas(
                 .myLocationType(MyLocationStyle.LOCATION_TYPE_LOCATION_ROTATE_NO_CENTER)
                 .showMyLocation(true)
                 .myLocationIcon(MapPinIcons.myLocationDescriptor(statusColors.info, density))
+                .anchor(0.5f, 0.5f)
                 .strokeColor(statusColors.info.copy(alpha = 0.45f).toArgb())
                 .radiusFillColor(statusColors.info.copy(alpha = 0.12f).toArgb())
             aMap.myLocationStyle = style
@@ -1001,7 +1029,7 @@ private fun BoxScope.MapCanvas(
                         fontWeight = FontWeight.SemiBold,
                     )
                     TextButton(
-                        onClick = { viewModel.syncUnlocatedRecords(context) },
+                        onClick = { viewModel.syncUnlocatedRecords() },
                         enabled = !ui.resolvingUnlocated,
                     ) {
                         if (ui.resolvingUnlocated) {
@@ -1127,7 +1155,22 @@ private fun BoxScope.MapCanvas(
             .padding(horizontal = 14.dp, vertical = 14.dp),
     ) {
         AnimatedVisibility(
-            visible = ui.pickedPoint != null,
+            visible = ui.adjustingLocation != null,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+        ) {
+            ui.adjustingLocation?.let { adjust ->
+                AdjustLocationCard(
+                    state = adjust,
+                    onToggleUpdateAddressText = viewModel::setAdjustUpdateAddressText,
+                    onCancel = viewModel::cancelAdjustLocation,
+                    onConfirm = viewModel::confirmAdjustLocation,
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = ui.adjustingLocation == null && ui.pickedPoint != null,
             modifier = Modifier.align(Alignment.BottomCenter),
             enter = fadeIn() + slideInVertically { it / 2 },
             exit = fadeOut() + slideOutVertically { it / 2 },
@@ -1145,7 +1188,7 @@ private fun BoxScope.MapCanvas(
             }
         }
         AnimatedVisibility(
-            visible = ui.pickedPoint == null && selected != null,
+            visible = ui.adjustingLocation == null && ui.pickedPoint == null && selected != null,
             modifier = Modifier.align(Alignment.BottomCenter),
             enter = fadeIn() + slideInVertically { it / 2 },
             exit = fadeOut() + slideOutVertically { it / 2 },
@@ -1172,6 +1215,7 @@ private fun BoxScope.MapCanvas(
                         }
                     },
                     onOpenDetail = { onOpenDetail(pin.recordId) },
+                    onAdjustLocation = { viewModel.startAdjustingPin(pin) },
                     onNavigate = {
                         val opened = ExternalMapNavigator.openNavigation(
                             context,
@@ -1189,7 +1233,8 @@ private fun BoxScope.MapCanvas(
             }
         }
         AnimatedVisibility(
-            visible = ui.pickedPoint == null &&
+            visible = ui.adjustingLocation == null &&
+                ui.pickedPoint == null &&
                 selected == null &&
                 expandedCluster != null,
             modifier = Modifier.align(Alignment.BottomCenter),
@@ -1206,7 +1251,8 @@ private fun BoxScope.MapCanvas(
             }
         }
         AnimatedVisibility(
-            visible = ui.pickedPoint == null &&
+            visible = ui.adjustingLocation == null &&
+                ui.pickedPoint == null &&
                 selected == null &&
                 expandedCluster == null &&
                 ui.filteredMarkers.isEmpty(),
@@ -1223,7 +1269,8 @@ private fun BoxScope.MapCanvas(
             )
         }
         AnimatedVisibility(
-            visible = showUnlocatedPanel &&
+            visible = ui.adjustingLocation == null &&
+                showUnlocatedPanel &&
                 ui.pickedPoint == null &&
                 selected == null &&
                 expandedCluster == null,
@@ -1234,13 +1281,13 @@ private fun BoxScope.MapCanvas(
             UnlocatedRecordsCard(
                 records = ui.unlocatedRecords,
                 resolving = ui.resolvingUnlocated,
-                onResolveAll = { viewModel.syncUnlocatedRecords(context) },
+                onResolveAll = { viewModel.syncUnlocatedRecords() },
                 onBindToCurrent = { record ->
                     viewModel.bindRecordToCurrentLocation(context, record)
                 },
                 onPickOnMap = { record ->
                     showUnlocatedPanel = false
-                    viewModel.startBindingRecord(record)
+                    viewModel.startAdjustingUnlocated(record, mapCenter)
                 },
                 onOpenDetail = { record -> onOpenDetail(record.recordId) },
                 onClose = { showUnlocatedPanel = false },
@@ -1321,6 +1368,8 @@ private fun MapCompassButton(
 ) {
     val needleRotation = azimuth?.let { -it } ?: -bearing
     val centerDotColor = MaterialTheme.colorScheme.onSurface
+    val northColor = LocalLouJiStatusColors.current.danger
+    val southColor = MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
         onClick = onClick,
         modifier = Modifier.size(48.dp).testTag(tag),
@@ -1336,15 +1385,15 @@ private fun MapCompassButton(
             val center = Offset(size.width / 2f, size.height / 2f)
             val radius = size.minDimension / 2f
             rotate(needleRotation, center) {
-                // 北指针（红）与南指针（灰）
+                // 北指针（语义色）与南指针（次级色）
                 drawLine(
-                    color = Color(0xFFE53935),
+                    color = northColor,
                     start = center,
                     end = Offset(center.x, center.y - radius),
                     strokeWidth = 3f,
                 )
                 drawLine(
-                    color = Color(0xFFBDBDBD),
+                    color = southColor,
                     start = center,
                     end = Offset(center.x, center.y + radius),
                     strokeWidth = 3f,
@@ -1355,6 +1404,198 @@ private fun MapCompassButton(
                 radius = 2.5f,
                 center = center,
             )
+        }
+    }
+}
+
+/** 地图正中央的选点大头针：水滴针体针尖精确落在中心点，四向细准星 + 底部投影点。 */
+@Composable
+private fun AdjustCenterPin(
+    isDragging: Boolean,
+    modifier: Modifier = Modifier,
+    color: Color,
+) {
+    // 拖动时仅轻抬水滴针体，地面投影圆点与四向准星固定在地图正中心。
+    val pinLift by animateDpAsState(
+        targetValue = if (isDragging) (-8).dp else 0.dp,
+        label = "adjust_pin_lift",
+    )
+    val shadowColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.30f)
+    val centerDotColor = MaterialTheme.colorScheme.surface
+    Canvas(modifier = modifier.size(64.dp)) {
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val stroke = 1.5.dp.toPx()
+        val tick = 5.dp.toPx()
+        val gap = 6.dp.toPx()
+        val tickColor = color.copy(alpha = 0.9f)
+        // 四向准星
+        drawLine(tickColor, Offset(center.x - gap, center.y), Offset(center.x - gap - tick, center.y), stroke)
+        drawLine(tickColor, Offset(center.x + gap, center.y), Offset(center.x + gap + tick, center.y), stroke)
+        drawLine(tickColor, Offset(center.x, center.y - gap), Offset(center.x, center.y - gap - tick), stroke)
+        drawLine(tickColor, Offset(center.x, center.y + gap), Offset(center.x, center.y + gap + tick), stroke)
+        // 地面投影点
+        drawCircle(
+            color = shadowColor,
+            radius = 3.dp.toPx(),
+            center = Offset(center.x, center.y + 9.dp.toPx()),
+        )
+        // 水滴针体（针尖精确在中心点；仅针体随拖动轻抬）
+        val tipY = center.y + pinLift.toPx()
+        val headRadius = 8.dp.toPx()
+        val headCenterY = tipY - headRadius - 11.dp.toPx()
+        val path = androidx.compose.ui.graphics.Path().apply {
+            moveTo(center.x, tipY)
+            lineTo(center.x - headRadius, headCenterY)
+            arcTo(
+                rect = androidx.compose.ui.geometry.Rect(
+                    left = center.x - headRadius,
+                    top = headCenterY - headRadius,
+                    right = center.x + headRadius,
+                    bottom = headCenterY + headRadius,
+                ),
+                startAngleDegrees = 180f,
+                sweepAngleDegrees = 180f,
+                forceMoveTo = false,
+            )
+            lineTo(center.x, tipY)
+            close()
+        }
+        drawPath(path, color)
+        // 中心白点
+        drawCircle(centerDotColor, radius = 2.4.dp.toPx(), center = Offset(center.x, tipY))
+        drawCircle(color, radius = 1.2.dp.toPx(), center = Offset(center.x, tipY))
+    }
+}
+
+/** 拖动调整模式的底部确认卡片：实时显示中心点地址，可选同步更新位置名称。 */
+@Composable
+private fun AdjustLocationCard(
+    state: MapAdjustLocationState,
+    onToggleUpdateAddressText: (Boolean) -> Unit,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val statusColors = LocalLouJiStatusColors.current
+    Surface(
+        modifier = Modifier.fillMaxWidth().testTag("map_adjust_card"),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 10.dp,
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_pin),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = statusColors.info,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "正在调整位置：${state.originalLocation}",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "拖动地图，让大头针针尖对准目标位置",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    if (state.resolvingAddress) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "正在识别该位置…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = state.resolvedAddress.ifBlank { "中心点地址" },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "${ExternalMapNavigator.formatCoordinate(state.latitude)}, " +
+                            ExternalMapNavigator.formatCoordinate(state.longitude),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFeatureSettings = TabularNumbers.fontFeatureSettings,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            val canUpdateText = state.resolvedAddress.isNotBlank() &&
+                state.resolvedAddress != state.originalLocation
+            if (canUpdateText) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleUpdateAddressText(!state.updateAddressText) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = state.updateAddressText,
+                        onCheckedChange = onToggleUpdateAddressText,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Column {
+                        Text(
+                            text = "同时更新位置名称",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            text = "位置将改为：${state.resolvedAddress}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                ) { Text("取消") }
+                Button(
+                    onClick = onConfirm,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("map_confirm_adjust"),
+                    shape = RoundedCornerShape(12.dp),
+                ) { Text("确认新位置") }
+            }
         }
     }
 }
@@ -1407,6 +1648,7 @@ private fun SelectedPinCard(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onOpenDetail: () -> Unit,
+    onAdjustLocation: () -> Unit,
     onNavigate: () -> Unit,
 ) {
     val statusColors = LocalLouJiStatusColors.current
@@ -1535,6 +1777,14 @@ private fun SelectedPinCard(
             )
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = onAdjustLocation,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("map_adjust_location"),
+                    shape = RoundedCornerShape(12.dp),
+                ) { Text("修改位置") }
                 OutlinedButton(
                     onClick = onOpenDetail,
                     modifier = Modifier.weight(1f).height(48.dp),

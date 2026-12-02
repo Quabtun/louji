@@ -1,6 +1,5 @@
 package com.quabtun.louji.ui.edit
 
-import android.Manifest
 import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -55,7 +54,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -87,14 +85,12 @@ import com.quabtun.louji.model.categoryLabel
 import com.quabtun.louji.ui.camera.CameraCaptureScreen
 import com.quabtun.louji.ui.components.CompactSegmentedRow
 import com.quabtun.louji.ui.components.ConfirmDialog
-import com.quabtun.louji.ui.components.InfoBanner
 import com.quabtun.louji.ui.components.MediaTile
 import com.quabtun.louji.ui.components.PillTone
 import com.quabtun.louji.ui.components.SemanticPill
 import com.quabtun.louji.ui.components.TileSegmentedSelector
 import com.quabtun.louji.ui.theme.LocalLouJiStatusColors
 import com.quabtun.louji.util.ClipboardOrderParser
-import com.quabtun.louji.util.LocationHelper
 import com.quabtun.louji.util.ParsedOrder
 import com.quabtun.louji.util.placeDisplay
 import kotlinx.coroutines.launch
@@ -127,9 +123,6 @@ fun RecordEditScreen(
     var showMediaSheet by remember { mutableStateOf(false) }
     var showCamera by remember { mutableStateOf(false) }
     var cameraVideo by remember { mutableStateOf(false) }
-    var locationRequestId by remember { mutableIntStateOf(0) }
-    var isLocating by remember { mutableStateOf(false) }
-    var coordinateHint by remember { mutableStateOf<String?>(null) }
     var pendingPaste by remember { mutableStateOf<ParsedOrder?>(null) }
     var pendingFillLabel by remember { mutableStateOf("剪贴板") }
     var pendingDiff by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -140,10 +133,6 @@ fun RecordEditScreen(
     var annotatingPending by remember { mutableStateOf<com.quabtun.louji.model.MediaDraft?>(null) }
     val formScrollState = rememberScrollState()
     var autoPasted by remember { mutableStateOf(false) }
-    // Silent one-shot auto-locate for a brand-new blank form.
-    var autoLocated by remember { mutableStateOf(false) }
-    var locateByButton by remember { mutableStateOf(false) }
-    var showLocateChip by remember { mutableStateOf(false) }
 
     LaunchedEffect(recordId, initialLocation, initialLatitude, initialLongitude, initialTrustList) {
         viewModel.initialize(
@@ -159,77 +148,6 @@ fun RecordEditScreen(
         if (message != null) {
             snackbar.showSnackbar(message)
             viewModel.clearMessage()
-        }
-    }
-    LaunchedEffect(ui.initialized) {
-        if (!ui.initialized || autoLocated) return@LaunchedEffect
-        if (ui.isEditing) return@LaunchedEffect
-        if (!initialLocation.isNullOrBlank() || ui.draft.location.isNotBlank()) {
-            return@LaunchedEffect
-        }
-        // A coordinate handed over by the map tab is already the rider's chosen spot.
-        if (ui.draft.latitude != null && ui.draft.longitude != null) {
-            return@LaunchedEffect
-        }
-        autoLocated = true
-        if (LocationHelper.hasPermission(context)) {
-            locateByButton = false
-            locationRequestId++
-        } else {
-            // No permission yet: offer a one-tap chip instead of a system dialog on entry.
-            showLocateChip = true
-        }
-    }
-    LaunchedEffect(locationRequestId) {
-        if (locationRequestId == 0) return@LaunchedEffect
-        val previousLocation = viewModel.ui.value.draft.location
-        val explicit = locateByButton
-        locateByButton = false
-        isLocating = true
-        try {
-            when (val result = LocationHelper.currentPlace(context)) {
-                is LocationHelper.Result.Success -> {
-                    coordinateHint = null
-                    val current = viewModel.ui.value.draft.location
-                    if (explicit || current.isBlank() || current == previousLocation) {
-                        if (explicit) {
-                            viewModel.setLocationWithCoordinates(
-                                result.place,
-                                result.latitude,
-                                result.longitude,
-                            )
-                        } else {
-                            // 开屏静默自动定位：标记为占坑，AI 识别后可直接覆盖为订单地址。
-                            viewModel.setAutoLocatedLocation(
-                                result.place,
-                                result.latitude,
-                                result.longitude,
-                            )
-                        }
-                    } else {
-                        // A slow async fix must never overwrite what the rider just typed.
-                        viewModel.setCoordinates(result.latitude, result.longitude)
-                    }
-                }
-                is LocationHelper.Result.CoordinatesOnly -> {
-                    // Keep the coordinates on the draft without polluting the place text.
-                    viewModel.setCoordinates(result.latitude, result.longitude)
-                    coordinateHint = result.label
-                    snackbar.showSnackbar("暂未获取到中文地名，已记录坐标，可手动填写位置")
-                }
-                LocationHelper.Result.PermissionMissing -> {
-                    showLocateChip = true
-                    snackbar.showSnackbar("没有定位权限，手动填写位置即可")
-                }
-                LocationHelper.Result.LocationDisabled ->
-                    snackbar.showSnackbar("系统定位已关闭，请打开定位或手动填写位置")
-                LocationHelper.Result.Timeout ->
-                    snackbar.showSnackbar("当前没有定位信号，手动填写位置即可")
-                is LocationHelper.Result.Failed ->
-                    snackbar.showSnackbar(result.message ?: "定位失败，手动填写位置即可")
-            }
-        } finally {
-            isLocating = false
         }
     }
 
@@ -277,19 +195,6 @@ fun RecordEditScreen(
         pendingDiff = diff
     }
 
-    val locationPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grants ->
-        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        if (granted) {
-            showLocateChip = false
-            locateByButton = true
-            locationRequestId++
-        } else {
-            scope.launch { snackbar.showSnackbar("没有定位权限，手动填写位置即可") }
-        }
-    }
     val galleryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(20),
     ) { uris -> viewModel.importUris(uris) }
@@ -661,53 +566,45 @@ fun RecordEditScreen(
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         trailingIcon = {
-                            if (isLocating) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp,
+                            IconButton(
+                                onClick = { viewModel.resolveLocationCoordinates(force = true) },
+                                modifier = Modifier.testTag("resolve_location_coordinates"),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_pin),
+                                    contentDescription = "按位置文字查找地图坐标",
                                 )
-                            } else {
-                                IconButton(onClick = {
-                                    locateByButton = true
-                                    if (LocationHelper.hasPermission(context)) {
-                                        locationRequestId++
-                                    } else {
-                                        locationPermissionLauncher.launch(
-                                            arrayOf(
-                                                Manifest.permission.ACCESS_FINE_LOCATION,
-                                                Manifest.permission.ACCESS_COARSE_LOCATION,
-                                            ),
-                                        )
-                                    }
-                                }) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_link),
-                                        contentDescription = "使用当前位置",
-                                    )
-                                }
                             }
                         },
                     )
-                    if (showLocateChip) {
+                    // 按位置文字匹配地图坐标的状态提示。
+                    if (ui.resolvingLocation) {
                         Spacer(Modifier.height(6.dp))
-                        TextButton(
-                            onClick = {
-                                locationPermissionLauncher.launch(
-                                    arrayOf(
-                                        Manifest.permission.ACCESS_FINE_LOCATION,
-                                        Manifest.permission.ACCESS_COARSE_LOCATION,
-                                    ),
-                                )
-                            },
-                            modifier = Modifier.testTag("enable_location"),
-                        ) { Text("开启定位自动填位置") }
-                    }
-                    if (ui.draft.latitude != null && ui.draft.longitude != null && !isLocating) {
-                        Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "正在根据地址匹配地图位置…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    } else if (ui.locationCoordinateMatched) {
+                        Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "已记录坐标",
+                            text = "已按地址匹配地图位置",
                             style = MaterialTheme.typography.labelSmall,
                             color = LocalLouJiStatusColors.current.noStair,
+                        )
+                    } else if (ui.draft.location.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "暂未自动匹配到坐标，可点击右侧图标重试或在地图拖动选点",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     if (recentLocations.isNotEmpty()) {
@@ -724,12 +621,6 @@ fun RecordEditScreen(
                                 )
                             }
                         }
-                    }
-                    coordinateHint?.let { hint ->
-                        Spacer(Modifier.height(8.dp))
-                        InfoBanner(
-                            text = "暂未获取到中文地名，坐标参考 $hint；可手动填写或点上方常用位置。",
-                        )
                     }
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

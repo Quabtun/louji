@@ -23,6 +23,7 @@ import com.quabtun.louji.model.RecordDraft
 import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
 import com.quabtun.louji.model.withLegacyRemarkMigrated
+import com.quabtun.louji.util.AddressGeocoder
 import com.quabtun.louji.util.ClipboardOrderParser
 import com.quabtun.louji.util.FloorAutoFill
 import com.quabtun.louji.util.FloorDecision
@@ -30,6 +31,8 @@ import com.quabtun.louji.util.ParsedOrder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +45,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class RecordEditUiState(
     val draft: RecordDraft = RecordDraft(),
@@ -66,6 +70,10 @@ data class RecordEditUiState(
     val floorAutoFilledFromRoom: Boolean = false,
     /** True while location came from a silent auto-locate, not the rider typing an order address. */
     val locationAutoFilled: Boolean = false,
+    /** True while the address text is being matched to map coordinates. */
+    val resolvingLocation: Boolean = false,
+    /** True after the address text was successfully matched to map coordinates. */
+    val locationCoordinateMatched: Boolean = false,
     /** Set when a save would duplicate a non-deleted record; the UI decides how to proceed. */
     val duplicateConflict: DuplicateRecordHit? = null,
 )
@@ -93,6 +101,7 @@ class RecordEditViewModel(
     private val recognizer: OrderTextRecognizer,
     private val shareIntake: ShareIntake,
     private val aiOrderAnalyzer: AiOrderAnalyzer,
+    private val addressGeocoder: AddressGeocoder? = null,
 ) : ViewModel() {
     private val _ui = MutableStateFlow(RecordEditUiState())
     val ui: StateFlow<RecordEditUiState> = _ui.asStateFlow()
@@ -122,6 +131,7 @@ class RecordEditViewModel(
     private var initialDraft = RecordDraft()
     private var initialized = false
     private var saved = false
+    private var addressResolveJob: Job? = null
 
     fun initialize(
         requestedRecordId: Long?,
@@ -262,6 +272,12 @@ class RecordEditViewModel(
                         },
                     )
                 }
+                // 系统分享/自动导入的地址没有坐标时，按地址文字自动寻找地图位置（绝不用当前 GPS 代替）。
+                if (shared != null && draft.location.isNotBlank() &&
+                    draft.latitude == null && draft.longitude == null
+                ) {
+                    resolveLocationCoordinates()
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Throwable) {
@@ -284,14 +300,25 @@ class RecordEditViewModel(
     fun setLocation(value: String) = _ui.update { state ->
         val location = value.take(60)
         val cleared = location.isBlank()
+        val previous = state.draft.location
+        // 手动修改位置文字：清掉旧坐标（它们不再对应该地址），并防抖触发按文字寻址。
+        val textChanged = location.trim() != previous.trim()
+        val draft = if (cleared || textChanged) {
+            state.draft.copy(location = location, latitude = null, longitude = null)
+        } else {
+            state.draft.copy(location = location)
+        }
         state.copy(
             locationAutoFilled = false,
-            draft = state.draft.copy(
-                location = location,
-                latitude = if (cleared) null else state.draft.latitude,
-                longitude = if (cleared) null else state.draft.longitude,
-            ),
+            locationCoordinateMatched = if (cleared || textChanged) {
+                false
+            } else {
+                state.locationCoordinateMatched
+            },
+            draft = draft,
         )
+    }.also {
+        scheduleAddressResolve(LOCATION_INPUT_DEBOUNCE_MS)
     }
 
     /** Result of a successful "use current location": text plus the pin behind it. */
@@ -319,6 +346,70 @@ class RecordEditViewModel(
     /** Coordinates without a usable place name: keep the label untouched. */
     fun setCoordinates(latitude: Double?, longitude: Double?) {
         _ui.update { state -> state.copy(draft = state.draft.withCoordinates(latitude, longitude)) }
+    }
+
+    /**
+     * 仅依据当前 draft.location 文字查找地图坐标（绝不调用当前 GPS 直接定位）：
+     * 先复用同址精调坐标，否则经 AddressGeocoder 隐私门禁后正向地理编码；
+     * 代际校验保证旧地址的慢回调不会覆盖新地址。
+     */
+    fun resolveLocationCoordinates(force: Boolean = false) {
+        val location = _ui.value.draft.location.trim()
+        if (location.isEmpty()) {
+            addressResolveJob?.cancel()
+            _ui.update { it.copy(resolvingLocation = false, locationCoordinateMatched = false) }
+            return
+        }
+        val state = _ui.value
+        // 同地址已有坐标且未在解析中时跳过，避免重复请求；force=true（按钮/地址变更）强制重来。
+        if (!force && state.draft.latitude != null && state.draft.longitude != null &&
+            !state.resolvingLocation
+        ) {
+            return
+        }
+        addressResolveJob?.cancel()
+        addressResolveJob = viewModelScope.launch {
+            performAddressResolve(location)
+        }
+    }
+
+    /** 防抖触发按文字寻址（手动输入位置时用，避免输入中途频繁请求）。 */
+    private fun scheduleAddressResolve(delayMs: Long) {
+        addressResolveJob?.cancel()
+        addressResolveJob = viewModelScope.launch {
+            delay(delayMs)
+            performAddressResolve(_ui.value.draft.location.trim())
+        }
+    }
+
+    private suspend fun performAddressResolve(location: String) {
+        if (location.isEmpty()) {
+            _ui.update { it.copy(resolvingLocation = false, locationCoordinateMatched = false) }
+            return
+        }
+        _ui.update { it.copy(resolvingLocation = true, locationCoordinateMatched = false) }
+        val resolved = runCatching {
+            repository.findReusableCoordinates(location)
+                ?: addressGeocoder?.resolve(location)?.let { it.latitude to it.longitude }
+        }.getOrNull()
+        _ui.update { state ->
+            // 代际校验：查询期间地址被改过则丢弃旧结果。
+            if (state.draft.location.trim() != location) {
+                state
+            } else if (resolved != null) {
+                state.copy(
+                    resolvingLocation = false,
+                    locationCoordinateMatched = true,
+                    locationAutoFilled = false,
+                    draft = state.draft.copy(
+                        latitude = resolved.first,
+                        longitude = resolved.second,
+                    ),
+                )
+            } else {
+                state.copy(resolvingLocation = false, locationCoordinateMatched = false)
+            }
+        }
     }
 
     fun setOrderNo(value: String) = updateDraft { copy(orderNo = value.take(60)) }
@@ -535,8 +626,27 @@ class RecordEditViewModel(
 
     /** Merges every field the model returned; existing rider input is preserved unless overwrite. */
     fun applyAiExtracted(extracted: AiExtractedRecord, overwrite: Boolean = false) {
+        // 先记录写入前地址，避免写入后再比较导致 changed 判断颠倒。
+        val previousLocation = _ui.value.draft.location.trim()
         _ui.update { state ->
             state.withAiExtraction(extracted, overwrite).copy(message = "AI 已识别并填入")
+        }
+        // AI 写入新地址后清掉旧坐标并立即按文字寻找地图位置。
+        val afterState = _ui.value
+        val afterLocation = afterState.draft.location.trim()
+        val locationChanged = afterLocation.isNotEmpty() && afterLocation != previousLocation
+        val missingCoords = afterLocation.isNotEmpty() &&
+            (afterState.draft.latitude == null || afterState.draft.longitude == null)
+        if (locationChanged) {
+            _ui.update {
+                it.copy(
+                    locationCoordinateMatched = false,
+                    draft = it.draft.copy(latitude = null, longitude = null),
+                )
+            }
+            resolveLocationCoordinates(force = true)
+        } else if (missingCoords) {
+            resolveLocationCoordinates()
         }
     }
 
@@ -605,8 +715,10 @@ class RecordEditViewModel(
                     if (onAiExtracted != null) {
                         onAiExtracted(extracted)
                     } else {
+                        // 无回调路径同样走统一写入（含按地址自动寻址）。
+                        applyAiExtracted(extracted, overwrite = false)
                         _ui.update { state ->
-                            state.withAiExtraction(extracted, overwrite = false).copy(
+                            state.copy(
                                 recognizing = false,
                                 aiAnalyzing = false,
                                 ocrLines = ocr.visualLines,
@@ -693,11 +805,15 @@ class RecordEditViewModel(
                             location = (address.location ?: value).take(60),
                             floor = decision.floor,
                             roomNo = roomNo,
+                            latitude = null,
+                            longitude = null,
                         ),
+                        locationAutoFilled = false,
                         floorManuallyEdited = decision.manuallyEdited,
                         floorAutoFilledFromRoom = decision.autoFilledFromRoom,
                     )
                 }
+                resolveLocationCoordinates()
             }
             OcrField.FLOOR -> {
                 val digits = Regex("""\d{1,3}""").find(value)?.value
@@ -720,8 +836,27 @@ class RecordEditViewModel(
     }
 
     fun applyParsed(parsed: ParsedOrder, overwrite: Boolean) {
+        // 先记录写入前地址，避免写入后再比较导致 changed 判断颠倒。
+        val previousLocation = _ui.value.draft.location.trim()
         applyParsedDraft(parsed, overwrite)
         _ui.update { it.copy(recognizedFields = parsed.labels()) }
+        // 剪贴板/本地 OCR 写入新地址后清掉旧坐标并立即按文字寻找地图位置。
+        val afterState = _ui.value
+        val afterLocation = afterState.draft.location.trim()
+        val locationChanged = afterLocation.isNotEmpty() && afterLocation != previousLocation
+        val missingCoords = afterLocation.isNotEmpty() &&
+            (afterState.draft.latitude == null || afterState.draft.longitude == null)
+        if (locationChanged) {
+            _ui.update {
+                it.copy(
+                    locationCoordinateMatched = false,
+                    draft = it.draft.copy(latitude = null, longitude = null),
+                )
+            }
+            resolveLocationCoordinates(force = true)
+        } else if (missingCoords) {
+            resolveLocationCoordinates()
+        }
     }
 
     fun applyVoiceText(text: String) {
@@ -763,8 +898,27 @@ class RecordEditViewModel(
         }
         viewModelScope.launch {
             try {
+                // 保存前兜底：有位置文字却没有坐标时，快速同步解析一次再入库
+                //（先复用同址精调坐标，否则 3s 超时内按文字正向地理编码）。
+                var draftToSave = state.draft
+                if (draftToSave.location.isNotBlank() &&
+                    (draftToSave.latitude == null || draftToSave.longitude == null)
+                ) {
+                    val location = draftToSave.location.trim()
+                    val reusable = repository.findReusableCoordinates(location)
+                    val resolved = reusable ?: withTimeoutOrNull(3_000) {
+                        addressGeocoder?.resolve(location)?.let { it.latitude to it.longitude }
+                    }
+                    if (resolved != null) {
+                        draftToSave = draftToSave.copy(
+                            latitude = resolved.first,
+                            longitude = resolved.second,
+                        )
+                        _ui.update { it.copy(draft = draftToSave) }
+                    }
+                }
                 val duplicate = repository.findDuplicateRecord(
-                    draft = state.draft,
+                    draft = draftToSave,
                     excludeRecordId = recordId,
                 )
                 if (duplicate != null) {
@@ -783,7 +937,7 @@ class RecordEditViewModel(
                     return@launch
                 }
                 val id = repository.save(
-                    draft = state.draft,
+                    draft = draftToSave,
                     recordId = recordId,
                     pendingMedia = state.pendingMedia,
                     removedAttachmentIds = state.removedMediaIds,
@@ -897,6 +1051,7 @@ class RecordEditViewModel(
         )
 
     override fun onCleared() {
+        addressResolveJob?.cancel()
         super.onCleared()
         if (!saved && !_ui.value.saving) {
             _ui.value.pendingMedia.forEach(mediaStore::deleteDraft)
@@ -930,6 +1085,7 @@ class RecordEditViewModel(
 
     private companion object {
         const val MAX_MEDIA = 20
+        const val LOCATION_INPUT_DEBOUNCE_MS = 800L
     }
 }
 

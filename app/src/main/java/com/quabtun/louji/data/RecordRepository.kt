@@ -110,6 +110,25 @@ class RecordRepository(
         recordDao.updateCoordinates(id, latitude, longitude, clock())
     }
 
+    /** 复用同地址已有（精调过的）坐标，供建单/秒存/AI 入库/地图补位共用。 */
+    suspend fun findReusableCoordinates(location: String): Pair<Double, Double>? {
+        val trimmed = location.trim()
+        if (trimmed.isEmpty()) return null
+        return recordDao.findLatestCoordinatesForLocation(trimmed)
+            ?.let { it.latitude to it.longitude }
+    }
+
+    /** 拖动地图修改位置：写回坐标并可选同步更新位置文字。 */
+    suspend fun updateRecordLocationAndCoordinates(
+        id: Long,
+        location: String,
+        latitude: Double,
+        longitude: Double,
+    ) {
+        if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return
+        recordDao.updateLocationAndCoordinates(id, location.trim().take(60), latitude, longitude, clock())
+    }
+
     fun observeStats(): Flow<RecordStats> = recordDao.observeStats(startOfMonth(clock()))
 
     fun observeInsights(since: Long = 0L, until: Long = Long.MAX_VALUE): Flow<RecordInsights> =

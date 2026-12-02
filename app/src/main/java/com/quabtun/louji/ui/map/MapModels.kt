@@ -101,6 +101,18 @@ data class MapUnlocatedRecord(
     val updatedAt: Long,
 )
 
+/** 拖动地图修改位置（中心大头针微调模式）的完整状态。 */
+data class MapAdjustLocationState(
+    val recordId: Long,
+    val originalLocation: String,
+    val latitude: Double,
+    val longitude: Double,
+    val resolvedAddress: String = "",
+    val resolvingAddress: Boolean = false,
+    val isDragging: Boolean = false,
+    val updateAddressText: Boolean = false,
+)
+
 data class MapUiState(
     val allMarkers: List<MapRecordPin> = emptyList(),
     val filteredMarkers: List<MapRecordPin> = emptyList(),
@@ -122,6 +134,7 @@ data class MapUiState(
     val resolvingUnlocated: Boolean = false,
     val bindingRecord: MapUnlocatedRecord? = null,
     val perspective: MapPerspective = MapPerspective.VIEW_2D,
+    val adjustingLocation: MapAdjustLocationState? = null,
 ) {
     /** Resolved from the current cluster list so it never goes stale after a filter change. */
     val expandedCluster: MapPinCluster?
