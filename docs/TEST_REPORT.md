@@ -1,24 +1,28 @@
 # 楼记 · 测试与缺陷检测报告
 
-日期：2026-11-19
-版本：2.3.0
-设备：Android Emulator `RiderClimbApi35`，API 35，x86_64，1080×2400 / 420dpi，后置模拟相机
+日期：2026-12-02
+版本：2.4.0
+设备：Android Emulator `LouJiAudit`，API 35，x86_64（ARM 转译），1080×2400 / 420dpi，后置模拟相机
 主机：Windows 10，JDK 17.0.20.1，Gradle 8.5，AGP 8.2.2，compileSdk/targetSdk 34，minSdk 24
 
 ## 1. 结果摘要
 
 | 项目 | 结果 | 证据 |
 | --- | --- | --- |
-| JVM 单元测试 | 82 / 82 通过 | `app/build/reports/tests/testDebugUnitTest/` |
-| 仪器化测试（API 35） | 61 / 61 通过 | `app/build/reports/androidTests/connected/debug/` |
+| JVM 单元测试 | 159 / 159 通过（新增 AI URL 校验 / JSON 解析 / 本地脱敏引擎 13 项） | `app/build/reports/tests/testDebugUnitTest/` |
+| 仪器化测试（API 35） | 82 / 82 通过（v2.4 已同步多选移除/搜索折叠/左滑删除等 UI 变更） | `app/build/outputs/androidTest-results/connected/debug/` |
 | 仪器化测试（API 26/24） | DAO + 迁移（含 5→6）+ 备份加密 各 25 / 25 通过 | 独立模拟器（Android 8.0 / 7.1.1 / 7.0） |
 | 仪器化测试（API 24，minSdk） | DAO + 迁移 + 备份加密 23 / 23 通过 | 新建 `LouJiAudit24` 模拟器（Android 7.0） |
 | 仪器化测试（API 25） | DAO + 迁移 + 备份加密 23 / 23 通过 | 新建 `LouJiAudit25` 模拟器（Android 7.1.1） |
-| Android Lint | 0 error（仅依赖更新等 warning） | `app/build/reports/lint-results-debug.html` |
-| Mimosa 深度安全扫描 | 0 findings，65 packages | `scan-2026-11-05T18-53-28.463Z-438776529023` |
+| Android Lint | 0 error，26 warning | `app/build/reports/lint-results-debug.html` |
+| Mimosa 深度安全扫描 | 0 findings，72 packages | `scan-2026-12-02T04-06-05.379Z-8f064c369af3` |
 | 可访问性（TalkBack + 2.0× 字体） | 列表/详情/表单内容描述正确、2.0× 可滚动不裁剪 | `docs/ACCESSIBILITY.md` |
-| Release APK | v2.3.0 已签名（versionCode 36，universal + 双 ABI 拆包），已发布 GitHub Release（universal + 双 ABI 共 6 个资产）| `apksigner verify` 通过；2.2.0 → 2.3.0 覆盖安装成功 |
-| 应用内更新 E2E | 通过（v1.0.0 → v1.0.2 → … → v1.3.0）；v1.4.0 本地同签名覆盖安装验证 | 见第 6 节、`docs/screenshots/update-*.png` |
+| Release APK | v2.4.0 已签名（versionCode 37，universal + 双 ABI 拆包），发布 GitHub Release（universal + 双 ABI 共 6 个资产） | `apksigner verify` 通过；2.3.0 → 2.4.0 覆盖安装验证见第 6 节（发布后执行） |
+| 应用内更新 E2E | 2.3.0 检查更新发现 v2.4.0 并完成下载安装（发布后验证） | 见第 6 节 |
+
+> v2.4.0 说明：本轮「主页精简 / AI 接入 / 敏感信息不出本地」三组改造的专项调试报告见
+> `docs/test-report/home-swipe-search-cleanup-2026-12-02.md` 与 `docs/test-report/privacy-redaction-2026-12-02.md`；
+> 发布过程中仪器化测试暴露并修复了 1 个真实回归（自动保存丢失楼栋档案继承）与 5 处过期测试断言。
 
 ## 2. 单元测试（59）
 
