@@ -4,6 +4,8 @@ import android.net.Uri
 import com.quabtun.louji.data.ai.AiExtractedRecord
 import com.quabtun.louji.model.AttachmentCategory
 import com.quabtun.louji.model.DeliveryMethod
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.ElevatorType
 import com.quabtun.louji.model.Gender
 import com.quabtun.louji.model.MediaDraft
@@ -12,6 +14,8 @@ import com.quabtun.louji.model.RecordDraft
 import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
 import com.quabtun.louji.util.AddressGeocoder
+import com.quabtun.louji.util.BuildingCategory
+import com.quabtun.louji.util.BuildingCategoryClassifier
 import com.quabtun.louji.util.ClipboardOrderParser
 import com.quabtun.louji.util.ParsedOrder
 import kotlinx.coroutines.Dispatchers
@@ -68,12 +72,25 @@ class OrderAutoSaver(
         } else {
             repository.findBuildingMatch(location)
         }
-        val noStairs = aiExtracted?.noStairs ?: OrderInference.inferNoStairs(
-            deliveryMethod = parsed.deliveryMethod,
-            elevatorType = building?.elevatorType,
+        // 楼层/房号已知的现代小区默认免爬；文字里出现显式爬楼/下楼词时不覆盖。
+        val buildingCategory = BuildingCategoryClassifier.classify(
+            location = location,
             floor = floor,
-            rawText = rawText,
+            roomNo = roomNo,
         )
+        val noStairs = aiExtracted?.noStairs ?: if (
+            buildingCategory == BuildingCategory.RESIDENTIAL_COMPOUND &&
+            !EXPLICIT_CLIMB_HINT.containsMatchIn(rawText.orEmpty())
+        ) {
+            TriState.YES
+        } else {
+            OrderInference.inferNoStairs(
+                deliveryMethod = parsed.deliveryMethod,
+                elevatorType = building?.elevatorType,
+                floor = floor,
+                rawText = rawText,
+            )
+        }
         // 按提取的 location 文字解析地图坐标（先复用同址精调坐标，否则隐私门禁后正向地理编码），
         // 绝不再把骑手当前 GPS 误当订单地址。
         val reusable = if (location.isNotBlank() && location != UNKNOWN_LOCATION) {
@@ -96,10 +113,10 @@ class OrderAutoSaver(
                 ?: parsed.phoneTail.orEmpty().trim(),
             floor = floor,
             roomNo = roomNo,
-            doorIntact = aiExtracted?.doorIntact ?: building?.doorIntact ?: TriState.UNKNOWN,
+            doorIntact = aiExtracted?.doorIntact ?: building?.doorIntact ?: DoorStatus.UNKNOWN,
             canOpenFromAbove = aiExtracted?.canOpenFromAbove
                 ?: building?.canOpenFromAbove
-                ?: TriState.UNKNOWN,
+                ?: DoorOpenOption.UNKNOWN,
             noStairs = noStairs,
             willComeDown = aiExtracted?.willComeDown ?: if (
                 parsed.deliveryMethod == DeliveryMethod.COME_DOWN
@@ -194,6 +211,12 @@ class OrderAutoSaver(
         )
         private val NON_ADDRESS_LINE = Regex(
             "^(美团|饿了么|闪送|达达|顺丰|京东|订单|流水|取货|取餐|尾号|备注|#|￥|¥|\\d+$)",
+        )
+
+        /** 显式爬楼/下楼词：出现时不再按「现代小区默认免爬」处理。 */
+        private val EXPLICIT_CLIMB_HINT = Regex(
+            "不用爬|免爬|电梯直达|电梯上楼|送上楼|步梯|无电梯|没有电梯|电梯坏|电梯停" +
+                "|电梯维修|走楼梯|要爬楼|爬楼梯|下楼拿|下来拿|下楼取|下来取",
         )
     }
 }

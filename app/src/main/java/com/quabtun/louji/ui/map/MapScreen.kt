@@ -48,6 +48,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -57,7 +59,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -95,6 +96,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -115,6 +117,8 @@ import com.amap.api.maps.model.MarkerOptions
 import com.amap.api.maps.model.MyLocationStyle
 import com.quabtun.louji.BuildConfig
 import com.quabtun.louji.R
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.TriState
 import com.quabtun.louji.ui.components.HighlightedFloorRoomRow
 import com.quabtun.louji.ui.components.HighlightedLocationBadge
@@ -348,6 +352,7 @@ private fun BoxScope.MapCanvas(
                     setOnMapLoadedListener(null)
                     setOnPOIClickListener(null)
                     setOnCameraChangeListener(null)
+                    setOnMyLocationChangeListener(null)
                     isMyLocationEnabled = false
                 }
             }
@@ -525,10 +530,18 @@ private fun BoxScope.MapCanvas(
                 .showMyLocation(true)
                 .myLocationIcon(MapPinIcons.myLocationDescriptor(statusColors.info, density))
                 .anchor(0.5f, 0.5f)
+                // 蓝点每 2s 刷新一次，与定位采集节奏一致，避免高频闪烁。
+                .interval(2_000L)
                 .strokeColor(statusColors.info.copy(alpha = 0.45f).toArgb())
                 .radiusFillColor(statusColors.info.copy(alpha = 0.12f).toArgb())
             aMap.myLocationStyle = style
             aMap.isMyLocationEnabled = true
+            // 蓝点位置直接回流 ViewModel：距离文案 / 绑定当前位置与业务定位使用同一坐标源。
+            aMap.setOnMyLocationChangeListener { location ->
+                if (location != null) {
+                    viewModel.onNativeMyLocationChanged(location.latitude, location.longitude)
+                }
+            }
         }
     }
 
@@ -1163,9 +1176,15 @@ private fun BoxScope.MapCanvas(
             ui.adjustingLocation?.let { adjust ->
                 AdjustLocationCard(
                     state = adjust,
-                    onToggleUpdateAddressText = viewModel::setAdjustUpdateAddressText,
+                    onEditedLocationChange = viewModel::setAdjustEditedLocation,
+                    onLocateAddress = { viewModel.locateAdjustEditedAddress(context) },
+                    onUseResolvedAddress = viewModel::applyResolvedAddressToEditedLocation,
                     onCancel = viewModel::cancelAdjustLocation,
-                    onConfirm = viewModel::confirmAdjustLocation,
+                    onConfirm = {
+                        // 以相机实时中心为准：拖动刚结束/动画未落定时状态坐标可能滞后一帧。
+                        val target = runCatching { mapView.map?.cameraPosition?.target }.getOrNull()
+                        viewModel.confirmAdjustLocation(target?.latitude, target?.longitude)
+                    },
                 )
             }
         }
@@ -1215,7 +1234,7 @@ private fun BoxScope.MapCanvas(
                         }
                     },
                     onOpenDetail = { onOpenDetail(pin.recordId) },
-                    onAdjustLocation = { viewModel.startAdjustingPin(pin) },
+                    onAdjustLocation = { viewModel.startAdjustingPin(context, pin) },
                     onNavigate = {
                         val opened = ExternalMapNavigator.openNavigation(
                             context,
@@ -1287,7 +1306,7 @@ private fun BoxScope.MapCanvas(
                 },
                 onPickOnMap = { record ->
                     showUnlocatedPanel = false
-                    viewModel.startAdjustingUnlocated(record, mapCenter)
+                    viewModel.startAdjustingUnlocated(context, record, mapCenter)
                 },
                 onOpenDetail = { record -> onOpenDetail(record.recordId) },
                 onClose = { showUnlocatedPanel = false },
@@ -1467,15 +1486,29 @@ private fun AdjustCenterPin(
     }
 }
 
-/** 拖动调整模式的底部确认卡片：实时显示中心点地址，可选同步更新位置名称。 */
+/**
+ * 拖动调整模式的底部确认卡片：
+ * 1) 可直接输入地址并按「定位到此地址」一键寻址；
+ * 2) 实时显示针尖位置的精准逆地理结果，可一键「采用此地址」；
+ * 3) 确认时坐标以相机实时中心为准，位置名称以输入框为准，一起写回记录。
+ */
 @Composable
 private fun AdjustLocationCard(
     state: MapAdjustLocationState,
-    onToggleUpdateAddressText: (Boolean) -> Unit,
+    onEditedLocationChange: (String) -> Unit,
+    onLocateAddress: () -> Unit,
+    onUseResolvedAddress: () -> Unit,
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
 ) {
     val statusColors = LocalLouJiStatusColors.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    fun submitAddress() {
+        focusManager.clearFocus()
+        keyboard?.hide()
+        onLocateAddress()
+    }
     Surface(
         modifier = Modifier.fillMaxWidth().testTag("map_adjust_card"),
         shape = RoundedCornerShape(20.dp),
@@ -1502,12 +1535,42 @@ private fun AdjustLocationCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Text(
-                text = "拖动地图，让大头针针尖对准目标位置",
+                text = "拖动地图让针尖对准目标，或输入地址一键定位",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = state.editedLocation,
+                onValueChange = onEditedLocationChange,
+                modifier = Modifier.fillMaxWidth().testTag("map_adjust_address_input"),
+                label = { Text("位置名称（可直接输入修改）") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium,
+                shape = RoundedCornerShape(12.dp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { submitAddress() }),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (state.searchingAddress) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                TextButton(
+                    onClick = ::submitAddress,
+                    enabled = !state.searchingAddress && state.editedLocation.isNotBlank(),
+                    modifier = Modifier.testTag("map_adjust_locate_address"),
+                ) { Text("定位到此地址") }
+            }
             Spacer(Modifier.height(10.dp))
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -1516,6 +1579,25 @@ private fun AdjustLocationCard(
                 contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "针尖位置",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (state.resolvedAddress.isNotBlank() &&
+                            state.resolvedAddress != state.editedLocation
+                        ) {
+                            TextButton(
+                                onClick = onUseResolvedAddress,
+                                modifier = Modifier
+                                    .height(28.dp)
+                                    .testTag("map_adjust_use_resolved"),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                            ) { Text("采用此地址", style = MaterialTheme.typography.labelSmall) }
+                        }
+                    }
                     if (state.resolvingAddress) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(
@@ -1531,7 +1613,7 @@ private fun AdjustLocationCard(
                         }
                     } else {
                         Text(
-                            text = state.resolvedAddress.ifBlank { "中心点地址" },
+                            text = state.resolvedAddress.ifBlank { "未识别到具体门牌，可输入地址定位" },
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 2,
@@ -1547,37 +1629,6 @@ private fun AdjustLocationCard(
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-            }
-            val canUpdateText = state.resolvedAddress.isNotBlank() &&
-                state.resolvedAddress != state.originalLocation
-            if (canUpdateText) {
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onToggleUpdateAddressText(!state.updateAddressText) }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(
-                        checked = state.updateAddressText,
-                        onCheckedChange = onToggleUpdateAddressText,
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Column {
-                        Text(
-                            text = "同时更新位置名称",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        Text(
-                            text = "位置将改为：${state.resolvedAddress}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -1734,20 +1785,38 @@ private fun SelectedPinCard(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                SemanticPill(
-                    text = "门${if (pin.doorIntact == TriState.YES) "完好" else if (pin.doorIntact == TriState.NO) "有问题" else "未知"}",
-                    tone = if (pin.doorIntact == TriState.NO) PillTone.DANGER else PillTone.NEUTRAL,
-                )
-                SemanticPill(
-                    text = if (pin.canOpenFromAbove == TriState.YES) {
-                        "上面能开门"
-                    } else if (pin.canOpenFromAbove == TriState.NO) {
-                        "上面不能开"
-                    } else {
-                        "上面未知"
-                    },
-                    tone = if (pin.canOpenFromAbove == TriState.YES) PillTone.PASS else PillTone.NEUTRAL,
-                )
+                if (pin.doorIntact != DoorStatus.UNKNOWN) {
+                    SemanticPill(
+                        text = when (pin.doorIntact) {
+                            DoorStatus.INTACT -> "完好"
+                            DoorStatus.DAMAGED -> "门损坏"
+                            DoorStatus.NO_DOOR -> "没有门"
+                            DoorStatus.UNKNOWN -> "未知"
+                        },
+                        tone = when (pin.doorIntact) {
+                            DoorStatus.DAMAGED -> PillTone.DANGER
+                            DoorStatus.NO_DOOR -> PillTone.INFO
+                            else -> PillTone.NEUTRAL
+                        },
+                    )
+                }
+                if (pin.doorIntact == DoorStatus.INTACT &&
+                    pin.canOpenFromAbove != DoorOpenOption.UNKNOWN
+                ) {
+                    SemanticPill(
+                        text = when (pin.canOpenFromAbove) {
+                            DoorOpenOption.CAN_OPEN -> "能开门"
+                            DoorOpenOption.CANNOT_OPEN -> "不能开门"
+                            DoorOpenOption.COME_DOWN -> "门好但下来拿"
+                            DoorOpenOption.UNKNOWN -> "未知"
+                        },
+                        tone = if (pin.canOpenFromAbove == DoorOpenOption.CANNOT_OPEN) {
+                            PillTone.CLIMB
+                        } else {
+                            PillTone.PASS
+                        },
+                    )
+                }
                 SemanticPill(
                     text = if (pin.willComeDown == TriState.YES) {
                         "会下楼"

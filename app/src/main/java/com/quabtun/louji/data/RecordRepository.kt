@@ -13,6 +13,8 @@ import com.quabtun.louji.model.ClimbTotals
 import com.quabtun.louji.model.CustomerProfile
 import com.quabtun.louji.model.DayBucket
 import com.quabtun.louji.model.DeliveryMethod
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.ElevatorType
 import com.quabtun.louji.model.MediaDraft
 import com.quabtun.louji.model.DateRange
@@ -648,13 +650,13 @@ class RecordRepository(
         } else {
             accessCode
         },
-        doorIntact = if (overwrite || doorIntact == TriState.UNKNOWN) {
-            draft.doorIntact.takeIf { it != TriState.UNKNOWN } ?: doorIntact
+        doorIntact = if (overwrite || doorIntact == DoorStatus.UNKNOWN) {
+            draft.doorIntact.takeIf { it != DoorStatus.UNKNOWN } ?: doorIntact
         } else {
             doorIntact
         },
-        canOpenFromAbove = if (overwrite || canOpenFromAbove == TriState.UNKNOWN) {
-            draft.canOpenFromAbove.takeIf { it != TriState.UNKNOWN } ?: canOpenFromAbove
+        canOpenFromAbove = if (overwrite || canOpenFromAbove == DoorOpenOption.UNKNOWN) {
+            draft.canOpenFromAbove.takeIf { it != DoorOpenOption.UNKNOWN } ?: canOpenFromAbove
         } else {
             canOpenFromAbove
         },
@@ -681,9 +683,10 @@ class RecordRepository(
                         ?: latestWithElevator?.elevatorType ?: ElevatorType.UNKNOWN,
                     accessCode = existing?.accessCode?.takeIf { it.isNotBlank() }
                         ?: latestWithCode?.accessCode.orEmpty(),
-                    doorIntact = existing?.doorIntact?.takeIf { it != TriState.UNKNOWN }
+                    doorIntact = existing?.doorIntact?.takeIf { it != DoorStatus.UNKNOWN }
                         ?: newest.doorIntact,
-                    canOpenFromAbove = existing?.canOpenFromAbove?.takeIf { it != TriState.UNKNOWN }
+                    canOpenFromAbove = existing?.canOpenFromAbove
+                        ?.takeIf { it != DoorOpenOption.UNKNOWN }
                         ?: newest.canOpenFromAbove,
                     updatedAt = newest.updatedAt,
                 )

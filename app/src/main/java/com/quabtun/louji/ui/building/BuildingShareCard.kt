@@ -9,8 +9,9 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import com.quabtun.louji.data.db.BuildingProfileEntity
 import com.quabtun.louji.model.BuildingStats
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.ElevatorType
-import com.quabtun.louji.model.TriState
 import com.quabtun.louji.model.elevatorLabel
 import com.quabtun.louji.util.canOpenLabel
 import com.quabtun.louji.util.doorLabel
@@ -33,9 +34,13 @@ object BuildingShareCard {
     ): File {
         val facts = buildList {
             add("电梯：${profile.elevatorType.elevatorLabel()}")
-            if (profile.doorIntact != TriState.UNKNOWN) add("门：${profile.doorIntact.doorLabel()}")
-            if (profile.canOpenFromAbove != TriState.UNKNOWN) {
-                add("上面：${profile.canOpenFromAbove.canOpenLabel()}")
+            if (profile.doorIntact != DoorStatus.UNKNOWN) {
+                add("门状态：${profile.doorIntact.doorLabel()}")
+            }
+            if (profile.doorIntact == DoorStatus.INTACT &&
+                profile.canOpenFromAbove != DoorOpenOption.UNKNOWN
+            ) {
+                add("开门情况：${profile.canOpenFromAbove.canOpenLabel()}")
             }
             if (profile.lockerInfo.isNotBlank()) add("外卖柜：${profile.lockerInfo}")
             // 铁律：门禁/取件密码绝不渲染进分享图，includeCode 参数保留仅为调用方兼容。

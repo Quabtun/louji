@@ -10,6 +10,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.quabtun.louji.data.db.BuildingProfileEntity
 import com.quabtun.louji.data.db.LouJiDatabase
 import com.quabtun.louji.model.AttachmentCategory
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.ElevatorType
 import com.quabtun.louji.model.TriState
 import com.quabtun.louji.util.ClipboardOrderParser
@@ -80,8 +82,8 @@ class OrderAutoSaveTest {
         assertEquals("2145", record.phoneTail)
         assertEquals("21", record.floor)
         assertEquals("2103", record.roomNo)
-        // v2.4 产品决策：无证据时默认「要爬楼」，UNKNOWN 仅保留在门/下楼等字段。
-        assertEquals(TriState.NO, record.noStairs)
+        // v2.7 产品决策：现代小区（「苑」后缀）且有楼层时默认免爬；老楼/街巷才默认要爬。
+        assertEquals(TriState.YES, record.noStairs)
         assertTrue(repository.getRecord(saved.recordId)!!.attachments.isEmpty())
     }
 
@@ -119,8 +121,8 @@ class OrderAutoSaveTest {
                 location = "江景苑 2 栋",
                 elevatorType = ElevatorType.DIRECT,
                 accessCode = "8899",
-                doorIntact = TriState.YES,
-                canOpenFromAbove = TriState.NO,
+                doorIntact = DoorStatus.INTACT,
+                canOpenFromAbove = DoorOpenOption.CANNOT_OPEN,
                 createdAt = now,
                 updatedAt = now,
             ),
@@ -135,8 +137,8 @@ class OrderAutoSaveTest {
 
         assertEquals("8899", saved.draft.accessCode)
         assertEquals(ElevatorType.DIRECT, saved.draft.elevatorType)
-        assertEquals(TriState.YES, saved.draft.doorIntact)
-        assertEquals(TriState.NO, saved.draft.canOpenFromAbove)
+        assertEquals(DoorStatus.INTACT, saved.draft.doorIntact)
+        assertEquals(DoorOpenOption.CANNOT_OPEN, saved.draft.canOpenFromAbove)
         assertEquals(TriState.YES, saved.draft.noStairs)
 
         val record = repository.getRecord(saved.recordId)!!.record

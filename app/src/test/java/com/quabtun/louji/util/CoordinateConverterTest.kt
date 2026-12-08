@@ -51,7 +51,7 @@ class CoordinateConverterTest {
     @Test
     fun normalizesAddressQueryCandidates() {
         assertEquals(
-            listOf("阳光花园 3栋2单元", "阳光花园"),
+            listOf("阳光花园 3栋2单元", "阳光花园 3栋", "阳光花园"),
             CoordinateConverter.normalizeAddressQueryCandidates("阳光花园 3栋2单元"),
         )
         assertEquals(
@@ -62,5 +62,40 @@ class CoordinateConverterTest {
             listOf("人民广场"),
             CoordinateConverter.normalizeAddressQueryCandidates("人民广场"),
         )
+    }
+
+    @Test
+    fun flattensBracketsAndStripsUnitThenDoorplate() {
+        // 全角括号包裹的「43号一单元」先平整，再逐级剥离到路名。
+        assertEquals(
+            listOf("清风巷 43号一单元", "清风巷 43号", "清风巷"),
+            CoordinateConverter.normalizeAddressQueryCandidates("清风巷（43号一单元）"),
+        )
+        assertEquals(
+            listOf("清风巷 43号一单元", "清风巷 43号", "清风巷"),
+            CoordinateConverter.normalizeAddressQueryCandidates("清风巷 43号一单元"),
+        )
+        // 半角括号同样平整；中文数字单元也能剥离。
+        assertEquals(
+            listOf("幸福小区 2栋", "幸福小区"),
+            CoordinateConverter.normalizeAddressQueryCandidates("幸福小区(2栋)"),
+        )
+        assertEquals(
+            listOf("万科城 三号楼 二单元", "万科城 三号楼", "万科城"),
+            CoordinateConverter.normalizeAddressQueryCandidates("万科城 三号楼 二单元"),
+        )
+    }
+
+    @Test
+    fun keepsRegionPrefixAndDropsEmptyBrackets() {
+        assertEquals(
+            listOf("某镇清风巷 43号一单元", "某镇清风巷 43号", "某镇清风巷"),
+            CoordinateConverter.normalizeAddressQueryCandidates("某镇清风巷 43号一单元"),
+        )
+        assertEquals(
+            listOf("阳光花园"),
+            CoordinateConverter.normalizeAddressQueryCandidates("阳光花园（）"),
+        )
+        assertTrue(CoordinateConverter.normalizeAddressQueryCandidates("   ").isEmpty())
     }
 }

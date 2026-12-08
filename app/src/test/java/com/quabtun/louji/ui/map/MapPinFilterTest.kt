@@ -1,5 +1,7 @@
 package com.quabtun.louji.ui.map
 
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
 import org.junit.Assert.assertEquals
@@ -26,8 +28,8 @@ class MapPinFilterTest {
         roomNo = roomNo,
         noStairs = noStairs,
         willComeDown = TriState.UNKNOWN,
-        doorIntact = TriState.UNKNOWN,
-        canOpenFromAbove = TriState.UNKNOWN,
+        doorIntact = DoorStatus.UNKNOWN,
+        canOpenFromAbove = DoorOpenOption.UNKNOWN,
         remark = remark,
         latitude = latitude,
         longitude = longitude,

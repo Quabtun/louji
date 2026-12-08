@@ -1,6 +1,7 @@
 package com.quabtun.louji.data
 
 import com.quabtun.louji.data.db.RecordWithAttachments
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.TriState
 import com.quabtun.louji.util.canOpenLabel
 import com.quabtun.louji.util.doorLabel
@@ -16,7 +17,7 @@ import java.util.Locale
 object CsvExporter {
     private val headers = listOf(
         "创建时间", "位置", "性别", "手机尾号", "楼层", "房号",
-        "门是否完好", "上面能否开门", "不用爬楼", "会下来拿", "爬楼说明", "备注", "附件数",
+        "门状态", "开门情况", "不用爬楼", "会下来拿", "爬楼说明", "备注", "附件数",
     )
 
     fun build(records: List<RecordWithAttachments>, desensitised: Boolean): String {
@@ -40,7 +41,7 @@ object CsvExporter {
                 r.floor,
                 if (desensitised && r.roomNo.isNotBlank()) "***" else r.roomNo,
                 r.doorIntact.doorLabel(),
-                r.canOpenFromAbove.canOpenLabel(),
+                if (r.doorIntact == DoorStatus.INTACT) r.canOpenFromAbove.canOpenLabel() else "",
                 if (r.noStairs == TriState.YES) "是" else if (r.noStairs == TriState.NO) "否" else "",
                 if (r.willComeDown == TriState.YES) "会" else if (r.willComeDown == TriState.NO) "不会" else "",
                 r.climbNote,

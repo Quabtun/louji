@@ -1239,7 +1239,34 @@ fun HighlightedFloorRoomRow(
     noStairs: TriState,
     modifier: Modifier = Modifier,
     prominent: Boolean = false,
+    showFloor: Boolean = true,
 ) {
+    if (!showFloor) {
+        // 主页记录表只显示房号：绝不回退显示「4F」，未填就明确提示未填房号。
+        if (roomNo.isBlank()) {
+            Text(
+                text = "未填房号",
+                modifier = modifier,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Text(
+                text = roomNo,
+                modifier = modifier,
+                style = (if (prominent) {
+                    MaterialTheme.typography.displaySmall
+                } else {
+                    MaterialTheme.typography.headlineSmall
+                }).copy(fontFeatureSettings = TabularNumbers.fontFeatureSettings),
+                fontWeight = FontWeight.Black,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        return
+    }
     if (floor.isBlank() && roomNo.isBlank()) {
         Text(
             text = "楼层 / 房号未填",

@@ -52,8 +52,8 @@ android {
         applicationId = "com.quabtun.louji"
         minSdk = 24
         targetSdk = 34
-        versionCode = 39
-        versionName = "2.6.0"
+        versionCode = 40
+        versionName = "2.7.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -149,9 +149,10 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
+            // 注意：不要在此设置 -Dsun.jnu.encoding（Windows GBK + 中文目录会让 JDK 17
+            // BuiltinClassLoader 找不到测试类，全部 ClassNotFoundException）。
             it.jvmArgs(
                 "-Dfile.encoding=UTF-8",
-                "-Dsun.jnu.encoding=UTF-8",
                 "-Dsun.stdout.encoding=UTF-8",
                 "-Dsun.stderr.encoding=UTF-8",
             )

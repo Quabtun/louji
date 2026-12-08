@@ -111,13 +111,13 @@ class RecordEditViewModelTest {
             state.pendingMedia.single().category,
         )
         assertTrue(File(state.pendingMedia.single().filePath).isFile)
-        // A blank image must not invent OCR lines or parsed fields.
-        assertTrue(state.ocrLines.isEmpty())
+        // A blank image must not invent parsed fields, and there is no OCR picker state anymore.
         assertTrue(state.recognizedFields.isEmpty())
+        assertTrue(state.message.orEmpty().contains("没识别到文字"))
     }
 
     @Test
-    fun unrelatedChineseTextKeepsOcrLinesForManualPick() = runBlocking {
+    fun unrelatedChineseTextFallsBackToManualEntry() = runBlocking {
         val image = File(root, "unrelated.png").apply {
             writeBytes(textPng("今日特价 18 元 牛肉面"))
         }
@@ -125,20 +125,18 @@ class RecordEditViewModelTest {
         viewModel.recognizeImage(Uri.fromFile(image), attach = true)
 
         val state = withTimeout(180_000) {
-            viewModel.ui.first { !it.recognizing && it.ocrLines.isNotEmpty() }
+            viewModel.ui.first {
+                !it.recognizing && (it.message?.contains("未识别到有效订单字段") == true)
+            }
         }
         assertEquals(1, state.pendingMedia.size)
         assertEquals(
             AttachmentCategory.ORDER_SCREENSHOT,
             state.pendingMedia.single().category,
         )
-        // Unrelated text parses to no order fields, but the raw OCR lines survive for the picker.
+        // 无关文本不产生订单字段，也不再保留 OCR 原文供手动点选。
         assertTrue(state.recognizedFields.isEmpty())
-        val line = state.ocrLines.first { it.contains("18") }
-        assertTrue(line.isNotBlank())
-
-        viewModel.applyOcrLine(line, OcrField.ROOM)
-        assertEquals("18", viewModel.ui.value.draft.roomNo)
+        assertTrue(state.message.orEmpty().contains("请手动填写"))
     }
 
     @Test

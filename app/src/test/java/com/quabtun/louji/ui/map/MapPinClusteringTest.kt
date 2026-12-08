@@ -1,5 +1,7 @@
 package com.quabtun.louji.ui.map
 
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
 import org.junit.Assert.assertEquals
@@ -122,8 +124,8 @@ class MapPinClusteringTest {
         roomNo = "301",
         noStairs = TriState.YES,
         willComeDown = TriState.NO,
-        doorIntact = TriState.YES,
-        canOpenFromAbove = TriState.YES,
+        doorIntact = DoorStatus.INTACT,
+        canOpenFromAbove = DoorOpenOption.CAN_OPEN,
         remark = "",
         latitude = lat,
         longitude = lng,

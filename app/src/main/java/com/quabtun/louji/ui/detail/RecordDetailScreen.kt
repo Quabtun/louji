@@ -75,6 +75,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.quabtun.louji.R
 import com.quabtun.louji.data.db.RecordWithAttachments
 import com.quabtun.louji.model.AttachmentCategory
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.Gender
 import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
@@ -369,22 +371,29 @@ fun RecordDetailScreen(
                             label = "不用爬楼",
                             value = if (item.record.noStairs == TriState.YES) "是" else "否",
                         )
-                        if (showEmptyDetailFields || item.record.doorIntact != TriState.UNKNOWN) {
+                        if (showEmptyDetailFields ||
+                            item.record.doorIntact != DoorStatus.UNKNOWN
+                        ) {
                             LedgerRow(
-                                label = "门是否完好",
+                                label = "门状态",
                                 value = item.record.doorIntact.doorLabel(),
-                                valueColor = if (item.record.doorIntact == TriState.NO) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
+                                valueColor = when (item.record.doorIntact) {
+                                    DoorStatus.DAMAGED -> MaterialTheme.colorScheme.error
+                                    DoorStatus.NO_DOOR -> LocalLouJiStatusColors.current.info
+                                    else -> MaterialTheme.colorScheme.onSurface
                                 },
                             )
                         }
-                        if (showEmptyDetailFields || item.record.canOpenFromAbove != TriState.UNKNOWN) {
+                        if (item.record.doorIntact == DoorStatus.INTACT &&
+                            (showEmptyDetailFields ||
+                                item.record.canOpenFromAbove != DoorOpenOption.UNKNOWN)
+                        ) {
                             LedgerRow(
-                                label = "上面能开门",
+                                label = "开门情况",
                                 value = item.record.canOpenFromAbove.canOpenLabel(),
-                                valueColor = if (item.record.canOpenFromAbove == TriState.NO) {
+                                valueColor = if (item.record.canOpenFromAbove ==
+                                    DoorOpenOption.CANNOT_OPEN
+                                ) {
                                     LocalLouJiStatusColors.current.stair
                                 } else {
                                     MaterialTheme.colorScheme.onSurface

@@ -7,8 +7,8 @@ data class RecordDraft(
     val phoneTail: String = "",
     val floor: String = "",
     val roomNo: String = "",
-    val doorIntact: TriState = TriState.UNKNOWN,
-    val canOpenFromAbove: TriState = TriState.UNKNOWN,
+    val doorIntact: DoorStatus = DoorStatus.UNKNOWN,
+    val canOpenFromAbove: DoorOpenOption = DoorOpenOption.UNKNOWN,
     val noStairs: TriState = TriState.NO,
     val willComeDown: TriState = TriState.UNKNOWN,
     val personalityTags: List<String> = emptyList(),
@@ -37,8 +37,8 @@ data class RecordDraft(
             phoneExt.isNotBlank() ||
             personalityTags.isNotEmpty() ||
             noStairs != TriState.NO ||
-            doorIntact != TriState.UNKNOWN ||
-            canOpenFromAbove != TriState.UNKNOWN ||
+            doorIntact != DoorStatus.UNKNOWN ||
+            canOpenFromAbove != DoorOpenOption.UNKNOWN ||
             willComeDown != TriState.UNKNOWN ||
             elevatorType != ElevatorType.UNKNOWN ||
             deliveryMethod != DeliveryMethod.UNKNOWN ||

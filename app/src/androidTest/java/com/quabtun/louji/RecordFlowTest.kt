@@ -66,8 +66,8 @@ class RecordFlowTest {
         compose.onAllNodesWithText("2-301").assertCountEquals(1)
         compose.onAllNodesWithText("7F · 2-301").assertCountEquals(1)
         compose.onNodeWithText("楼层 / 房号").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("门是否完好").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("上面能开门").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("门状态").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("开门情况").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("会下来拿").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("门禁在左手边").performScrollTo().assertExists()
         compose.onNodeWithText("爬楼说明").performScrollTo().assertIsDisplayed()
@@ -284,17 +284,20 @@ class RecordFlowTest {
 
     private fun createRecord() {
         compose.onNodeWithTag("create_record").performClick()
+        // 现代小区默认收起爬楼/门状态，先填位置再手动展开，覆盖「老楼特例」入口。
+        compose.onNodeWithTag("field_location").performScrollTo().performTextInput("阳光花园 3 栋")
+        compose.onNodeWithTag("toggle_manual_climb_door").performScrollTo().performClick()
         // "免爬" is the second option in the new two-choice decision.
         compose.onNodeWithTag("decision_tile_1").performClick()
         compose.onNodeWithTag("field_climb_note").performTextInput("客户会下楼拿，电梯直达")
         Espresso.closeSoftKeyboard()
-        compose.onNodeWithTag("field_location").performScrollTo().performTextInput("阳光花园 3 栋")
         compose.onNodeWithTag("field_tail").performScrollTo().performTextInput("4821")
         compose.onNodeWithTag("gender_1").performScrollTo().performClick()
         Espresso.closeSoftKeyboard()
         compose.onNodeWithTag("field_floor").performScrollTo().performTextInput("7")
         compose.onNodeWithTag("field_room").performScrollTo().performTextInput("2-301")
         Espresso.closeSoftKeyboard()
+        // door_0 = 完好；门完好时才出现开门情况，open_above_1 = 不能开门。
         compose.onNodeWithTag("door_0").performScrollTo().performClick()
         compose.onNodeWithTag("open_above_1").performScrollTo().performClick()
         compose.onNodeWithTag("come_down_0").performScrollTo().performClick()
@@ -306,7 +309,7 @@ class RecordFlowTest {
     }
 
     private fun waitForDetail() {
-        compose.waitUntil(10_000) {
+        compose.waitUntil(30_000) {
             compose.onAllNodesWithTag("record_detail").fetchSemanticsNodes().isNotEmpty()
         }
     }

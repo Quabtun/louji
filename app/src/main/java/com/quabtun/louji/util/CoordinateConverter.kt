@@ -38,25 +38,65 @@ object CoordinateConverter {
     }
 
     /**
-     * 生成有序候选查询列表（去重）：
-     * 1) 原清洗地址；2) 剥离末尾楼栋/单元/号楼/幢/座/梯/层后缀后的小区主名。
-     * 解决高德精确地理编码对「具体栋号/单元号」解析失败或漂移到街道中心的问题。
+     * 生成有序候选查询列表（去重、保序）：
+     * 1) 括号平整版（`清风巷（43号一单元）` → `清风巷 43号一单元`），空括号直接丢弃；
+     * 2) 逐级剥离末尾单元/梯/层 → 栋/号楼/幢/座/号院 → 纯门牌号（支持阿拉伯与中文数字），
+     *    例如 `清风巷 43号一单元` → `清风巷 43号` → `清风巷`。
+     *
+     * 高德对带具体单元/门牌的地址容易解析失败或漂移到街道中心，逐级回退能稳定命中同城小区。
      */
     fun normalizeAddressQueryCandidates(rawAddress: String): List<String> {
         val clean = rawAddress.trim()
         if (clean.isEmpty()) return emptyList()
+        val primary = flattenBrackets(clean)
+        if (primary.isEmpty()) return emptyList()
+
         val result = linkedSetOf<String>()
-        result += clean
-        val stripped = BUILDING_SUFFIX.replace(clean, "")
-            .trim()
-            .trimEnd('，', ',', '、', '-', '·', ' ')
-        if (stripped.isNotEmpty() && stripped != clean) result += stripped
+        var current = primary
+        // 逐级剥后缀；每级都能成为更宽松的查询候选。步数上限兜底防止正则异常循环。
+        var steps = 0
+        while (steps++ < MAX_STRIP_STEPS) {
+            result += current
+            val next = stripTrailingComponent(current)
+            if (next == current) break
+            current = next
+        }
         return result.toList()
     }
 
-    private val BUILDING_SUFFIX = Regex(
-        """\s*[0-9B-]+\s*(?:栋|号楼|幢|座|单元|梯|层|号)\S*$""",
+    /** 全角/半角括号统一压成空格，顺带去掉残留空括号与多余空白。 */
+    private fun flattenBrackets(value: String): String = value
+        .replace(BRACKETS_AND_SEPARATORS, " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+        .trim('，', ',', '、', '-', '·', '；', ';')
+
+    private fun stripTrailingComponent(value: String): String {
+        for (regex in STRIP_SUFFIXES) {
+            val stripped = regex.replace(value, "")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+                .trimEnd('，', ',', '、', '-', '·', ' ')
+            if (stripped.length >= 2 && stripped != value) return stripped
+        }
+        return value
+    }
+
+    private val BRACKETS_AND_SEPARATORS = Regex("""[（）()\[\]【】]""")
+
+    /** 阿拉伯数字 + 中文数字 + 甲乙丙丁 + 单元字母（B座 / A栋）。 */
+    private const val NUMERAL = """[0-9０-９一二三四五六七八九十甲乙丙丁A-Za-z]"""
+
+    private val STRIP_SUFFIXES = listOf(
+        // 单元 / 梯 / 层（「1单元4层」先剥「4层」，再剥「1单元」）
+        Regex("""\s*$NUMERAL{1,4}\s*(?:单元|梯|层)$"""),
+        // 楼栋 / 号院 / 门牌号
+        Regex("""\s*$NUMERAL{1,4}\s*(?:号楼|号院|栋|幢|座|院|号)$"""),
+        // 裸门牌号（「清风巷 43」）
+        Regex("""\s*$NUMERAL{1,4}$"""),
     )
+
+    private const val MAX_STRIP_STEPS = 6
 
     private fun transformLat(x: Double, y: Double): Double {
         var ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y +

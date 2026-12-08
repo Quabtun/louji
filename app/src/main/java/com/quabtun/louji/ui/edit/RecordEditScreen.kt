@@ -4,6 +4,7 @@ import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -77,6 +78,8 @@ import com.quabtun.louji.data.LocalMediaStore
 import com.quabtun.louji.data.ai.AiExtractedRecord
 import com.quabtun.louji.model.AttachmentCategory
 import com.quabtun.louji.model.ClimbReasons
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.Gender
 import com.quabtun.louji.model.RecordDraft
 import com.quabtun.louji.model.TrustList
@@ -90,8 +93,12 @@ import com.quabtun.louji.ui.components.PillTone
 import com.quabtun.louji.ui.components.SemanticPill
 import com.quabtun.louji.ui.components.TileSegmentedSelector
 import com.quabtun.louji.ui.theme.LocalLouJiStatusColors
+import com.quabtun.louji.util.BuildingCategory
+import com.quabtun.louji.util.BuildingCategoryClassifier
 import com.quabtun.louji.util.ClipboardOrderParser
 import com.quabtun.louji.util.ParsedOrder
+import com.quabtun.louji.util.canOpenLabel
+import com.quabtun.louji.util.doorLabel
 import com.quabtun.louji.util.placeDisplay
 import kotlinx.coroutines.launch
 
@@ -407,160 +414,34 @@ fun RecordEditScreen(
                     RecognitionSummary(fields = ui.recognizedFields, draft = ui.draft)
                 }
 
-                if (ui.ocrLines.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    OcrLinePicker(
-                        lines = ui.ocrLines,
-                        onPick = viewModel::applyOcrLine,
-                        onDismiss = viewModel::clearOcrLines,
+                // 通用建筑类型决定「爬楼与门状态」是否展开：小区默认隐藏，老楼/街巷默认展示。
+                val buildingCategory = BuildingCategoryClassifier.classify(
+                    location = ui.draft.location,
+                    floor = ui.draft.floor,
+                    roomNo = ui.draft.roomNo,
+                    extraHint = "${ui.draft.climbNote} ${ui.draft.remark}",
+                )
+                val hasExistingClimbOrDoorData = ui.isEditing && (
+                    ui.draft.doorIntact != DoorStatus.UNKNOWN ||
+                        ui.draft.canOpenFromAbove != DoorOpenOption.UNKNOWN ||
+                        ui.draft.climbNote.isNotBlank()
                     )
+                val showClimbAndDoorCard = when {
+                    buildingCategory == BuildingCategory.RESIDENTIAL_COMPOUND ->
+                        ui.manualShowClimbDoor || hasExistingClimbOrDoorData
+                    buildingCategory == BuildingCategory.OLD_WALKUP_WITH_FLOOR -> true
+                    else -> ui.manualShowClimbDoor || hasExistingClimbOrDoorData
                 }
 
                 Spacer(Modifier.height(12.dp))
-                // ---- Card 1: climb decision (door state folded in) ----
-                FormCard(title = "爬楼决策") {
-                    val stairsSelected = ui.draft.noStairs != TriState.YES
-                    TileSegmentedSelector(
-                        options = listOf(
-                            TriState.NO to "要爬",
-                            TriState.YES to "免爬",
-                        ),
-                        selected = if (stairsSelected) TriState.NO else TriState.YES,
-                        onSelect = viewModel::setNoStairs,
-                        selectedContainerColor = if (stairsSelected) {
-                            statusColors.stairContainer
-                        } else {
-                            statusColors.noStairContainer
-                        },
-                        selectedContentColor = if (stairsSelected) {
-                            statusColors.onStairContainer
-                        } else {
-                            statusColors.onNoStairContainer
-                        },
-                        selectedBorderColor = if (stairsSelected) {
-                            statusColors.stair.copy(alpha = 0.55f)
-                        } else {
-                            statusColors.noStair.copy(alpha = 0.45f)
-                        },
-                        testTagPrefix = "decision_tile",
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
-                            val doorColors = when (ui.draft.doorIntact) {
-                                TriState.NO -> statusColors.dangerContainer to
-                                    statusColors.onDangerContainer
-                                TriState.YES -> statusColors.noStairContainer to
-                                    statusColors.onNoStairContainer
-                                TriState.UNKNOWN -> MaterialTheme.colorScheme.surface to
-                                    MaterialTheme.colorScheme.onSurface
-                            }
-                            CompactSegmentedRow(
-                                label = "门状态",
-                                options = listOf(
-                                    TriState.YES to "完好",
-                                    TriState.NO to "有问题",
-                                    TriState.UNKNOWN to "未知",
-                                ),
-                                selected = ui.draft.doorIntact,
-                                onSelect = viewModel::setDoorIntact,
-                                testTagPrefix = "door",
-                                selectedContainerColor = doorColors.first,
-                                selectedContentColor = doorColors.second,
-                                selectedBorderColor = when (ui.draft.doorIntact) {
-                                    TriState.NO -> statusColors.danger.copy(alpha = 0.45f)
-                                    TriState.YES -> statusColors.noStair.copy(alpha = 0.45f)
-                                    TriState.UNKNOWN -> MaterialTheme.colorScheme.outline
-                                },
-                            )
-                            HorizontalDivider(
-                                modifier = Modifier.padding(vertical = 2.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                            )
-                            val aboveColors = when (ui.draft.canOpenFromAbove) {
-                                TriState.YES -> statusColors.noStairContainer to
-                                    statusColors.onNoStairContainer
-                                TriState.NO -> statusColors.stairContainer to
-                                    statusColors.onStairContainer
-                                TriState.UNKNOWN -> MaterialTheme.colorScheme.surface to
-                                    MaterialTheme.colorScheme.onSurface
-                            }
-                            CompactSegmentedRow(
-                                label = "上面开门",
-                                options = listOf(
-                                    TriState.YES to "能开",
-                                    TriState.NO to "不能开",
-                                    TriState.UNKNOWN to "未知",
-                                ),
-                                selected = ui.draft.canOpenFromAbove,
-                                onSelect = viewModel::setCanOpenFromAbove,
-                                testTagPrefix = "open_above",
-                                selectedContainerColor = aboveColors.first,
-                                selectedContentColor = aboveColors.second,
-                                selectedBorderColor = when (ui.draft.canOpenFromAbove) {
-                                    TriState.YES -> statusColors.noStair.copy(alpha = 0.45f)
-                                    TriState.NO -> statusColors.stair.copy(alpha = 0.45f)
-                                    TriState.UNKNOWN -> MaterialTheme.colorScheme.outline
-                                },
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        val presets = if (ui.draft.noStairs == TriState.YES) {
-                            ClimbReasons.noStairs
-                        } else {
-                            ClimbReasons.stairs
-                        }
-                        presets.forEach { reason ->
-                            FilterChip(
-                                selected = ui.draft.climbNote.contains(reason),
-                                onClick = {
-                                    val current = ui.draft.climbNote
-                                    val next = if (current.isBlank()) {
-                                        reason
-                                    } else if (current.contains(reason)) {
-                                        current.replace("、$reason", "").replace(reason, "")
-                                    } else {
-                                        "$current、$reason"
-                                    }
-                                    viewModel.setClimbNote(next.trim('、', ' '))
-                                },
-                                label = { Text(reason) },
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = ui.draft.climbNote,
-                        onValueChange = viewModel::setClimbNote,
-                        modifier = Modifier.fillMaxWidth().testTag("field_climb_note"),
-                        label = { Text(climbNoteLabel(ui.draft.noStairs)) },
-                        placeholder = { Text(climbNotePlaceholder(ui.draft.noStairs)) },
-                        supportingText = { Text("选填 · ${ui.draft.climbNote.length}/300") },
-                        minLines = 1,
-                        maxLines = 3,
-                        shape = RoundedCornerShape(12.dp),
-                    )
-                }
-
-                Spacer(Modifier.height(16.dp))
-                // ---- Card 2: place, room/floor, phone tail ----
+                // ---- Card 1: place, room/floor, phone tail ----
                 FormCard(title = "位置与房号") {
                     OutlinedTextField(
                         value = ui.draft.location,
                         onValueChange = viewModel::setLocation,
                         modifier = Modifier.fillMaxWidth().testTag("field_location"),
                         label = { Text("位置 *") },
-                        placeholder = { Text("小区 / 楼栋，如 阳光花园 3 栋") },
+                        placeholder = { Text("小区 / 楼栋，如 XX小区 3 栋") },
                         isError = ui.errors.location != null,
                         supportingText = ui.errors.location?.let { { Text(it) } },
                         singleLine = true,
@@ -658,6 +539,226 @@ fun RecordEditScreen(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         shape = RoundedCornerShape(12.dp),
                     )
+                    // 识别为现代小区时默认收起爬楼/门状态；极少数无电梯老楼可手动展开。
+                    if (!showClimbAndDoorCard) {
+                        Spacer(Modifier.height(4.dp))
+                        TextButton(
+                            onClick = viewModel::toggleManualClimbDoor,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("toggle_manual_climb_door"),
+                            contentPadding = PaddingValues(vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "老楼或特殊情况？手动填写爬楼与门状态",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = showClimbAndDoorCard) {
+                    Column {
+                        Spacer(Modifier.height(16.dp))
+                        // ---- Card 2: climb decision + door state (only for walk-ups) ----
+                        FormCard(title = "爬楼决策") {
+                            val stairsSelected = ui.draft.noStairs != TriState.YES
+                            TileSegmentedSelector(
+                                options = listOf(
+                                    TriState.NO to "要爬",
+                                    TriState.YES to "免爬",
+                                ),
+                                selected = if (stairsSelected) TriState.NO else TriState.YES,
+                                onSelect = viewModel::setNoStairs,
+                                selectedContainerColor = if (stairsSelected) {
+                                    statusColors.stairContainer
+                                } else {
+                                    statusColors.noStairContainer
+                                },
+                                selectedContentColor = if (stairsSelected) {
+                                    statusColors.onStairContainer
+                                } else {
+                                    statusColors.onNoStairContainer
+                                },
+                                selectedBorderColor = if (stairsSelected) {
+                                    statusColors.stair.copy(alpha = 0.55f)
+                                } else {
+                                    statusColors.noStair.copy(alpha = 0.45f)
+                                },
+                                testTagPrefix = "decision_tile",
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                ) {
+                                    val doorColors = when (ui.draft.doorIntact) {
+                                        DoorStatus.DAMAGED -> statusColors.dangerContainer to
+                                            statusColors.onDangerContainer
+                                        DoorStatus.NO_DOOR -> statusColors.infoContainer to
+                                            statusColors.onInfoContainer
+                                        DoorStatus.INTACT -> statusColors.noStairContainer to
+                                            statusColors.onNoStairContainer
+                                        DoorStatus.UNKNOWN ->
+                                            MaterialTheme.colorScheme.surface to
+                                                MaterialTheme.colorScheme.onSurface
+                                    }
+                                    CompactSegmentedRow(
+                                        label = "门状态",
+                                        options = listOf(
+                                            DoorStatus.INTACT to "完好",
+                                            DoorStatus.DAMAGED to "损坏",
+                                            DoorStatus.NO_DOOR to "没有门",
+                                        ),
+                                        selected = ui.draft.doorIntact,
+                                        onSelect = viewModel::setDoorIntact,
+                                        testTagPrefix = "door",
+                                        selectedContainerColor = doorColors.first,
+                                        selectedContentColor = doorColors.second,
+                                        selectedBorderColor = when (ui.draft.doorIntact) {
+                                            DoorStatus.DAMAGED -> statusColors.danger.copy(alpha = 0.45f)
+                                            DoorStatus.NO_DOOR -> statusColors.info.copy(alpha = 0.45f)
+                                            DoorStatus.INTACT -> statusColors.noStair.copy(alpha = 0.45f)
+                                            DoorStatus.UNKNOWN -> MaterialTheme.colorScheme.outline
+                                        },
+                                    )
+                                    AnimatedVisibility(
+                                        visible = ui.draft.doorIntact == DoorStatus.INTACT,
+                                    ) {
+                                        Column {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(vertical = 6.dp),
+                                                color = MaterialTheme.colorScheme.outlineVariant
+                                                    .copy(alpha = 0.7f),
+                                            )
+                                            Text(
+                                                text = "开门情况",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Spacer(Modifier.height(6.dp))
+                                            // 「门好但下来拿」6 个字，按 0.9 : 1.0 : 1.35 分配宽度，
+                                            // 允许两行，避免被截断成省略号。
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                DoorOpenOptionChip(
+                                                    text = "能开门",
+                                                    selected = ui.draft.canOpenFromAbove ==
+                                                        DoorOpenOption.CAN_OPEN,
+                                                    container = statusColors.noStairContainer,
+                                                    content = statusColors.onNoStairContainer,
+                                                    border = statusColors.noStair,
+                                                    tag = "open_above_0",
+                                                    modifier = Modifier.weight(0.9f),
+                                                    onClick = {
+                                                        viewModel.setCanOpenFromAbove(
+                                                            DoorOpenOption.CAN_OPEN,
+                                                        )
+                                                    },
+                                                )
+                                                DoorOpenOptionChip(
+                                                    text = "不能开门",
+                                                    selected = ui.draft.canOpenFromAbove ==
+                                                        DoorOpenOption.CANNOT_OPEN,
+                                                    container = statusColors.stairContainer,
+                                                    content = statusColors.onStairContainer,
+                                                    border = statusColors.stair,
+                                                    tag = "open_above_1",
+                                                    modifier = Modifier.weight(1f),
+                                                    onClick = {
+                                                        viewModel.setCanOpenFromAbove(
+                                                            DoorOpenOption.CANNOT_OPEN,
+                                                        )
+                                                    },
+                                                )
+                                                DoorOpenOptionChip(
+                                                    text = "门好但下来拿",
+                                                    selected = ui.draft.canOpenFromAbove ==
+                                                        DoorOpenOption.COME_DOWN,
+                                                    container = statusColors.noStairContainer,
+                                                    content = statusColors.onNoStairContainer,
+                                                    border = statusColors.noStair,
+                                                    tag = "open_above_2",
+                                                    modifier = Modifier.weight(1.35f),
+                                                    onClick = {
+                                                        viewModel.setCanOpenFromAbove(
+                                                            DoorOpenOption.COME_DOWN,
+                                                        )
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                val presets = if (ui.draft.noStairs == TriState.YES) {
+                                    ClimbReasons.noStairs
+                                } else {
+                                    ClimbReasons.stairs
+                                }
+                                presets.forEach { reason ->
+                                    FilterChip(
+                                        selected = ui.draft.climbNote.contains(reason),
+                                        onClick = {
+                                            val current = ui.draft.climbNote
+                                            val next = if (current.isBlank()) {
+                                                reason
+                                            } else if (current.contains(reason)) {
+                                                current.replace("、$reason", "").replace(reason, "")
+                                            } else {
+                                                "$current、$reason"
+                                            }
+                                            viewModel.setClimbNote(next.trim('、', ' '))
+                                        },
+                                        label = { Text(reason) },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = ui.draft.climbNote,
+                                onValueChange = viewModel::setClimbNote,
+                                modifier = Modifier.fillMaxWidth().testTag("field_climb_note"),
+                                label = { Text(climbNoteLabel(ui.draft.noStairs)) },
+                                placeholder = { Text(climbNotePlaceholder(ui.draft.noStairs)) },
+                                supportingText = { Text("选填 · ${ui.draft.climbNote.length}/300") },
+                                minLines = 1,
+                                maxLines = 3,
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            // 小区手动展开后仍可再次收起，回到精简表单。
+                            if (ui.manualShowClimbDoor &&
+                                buildingCategory == BuildingCategory.RESIDENTIAL_COMPOUND
+                            ) {
+                                TextButton(
+                                    onClick = viewModel::toggleManualClimbDoor,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("toggle_manual_climb_door"),
+                                    contentPadding = PaddingValues(vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = "收起爬楼与门状态",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Spacer(Modifier.height(16.dp))
@@ -1244,6 +1345,20 @@ internal fun RecordDraft.pendingAiDiff(
             add("· $label：${current.label()} → ${incoming.label()}")
         }
     }
+    fun cmpDoor(current: DoorStatus, incoming: DoorStatus?) {
+        if (incoming != null && incoming != DoorStatus.UNKNOWN &&
+            current != DoorStatus.UNKNOWN && current != incoming
+        ) {
+            add("· 门状态：${current.doorLabel()} → ${incoming.doorLabel()}")
+        }
+    }
+    fun cmpOpen(current: DoorOpenOption, incoming: DoorOpenOption?) {
+        if (incoming != null && incoming != DoorOpenOption.UNKNOWN &&
+            current != DoorOpenOption.UNKNOWN && current != incoming
+        ) {
+            add("· 开门情况：${current.canOpenLabel()} → ${incoming.canOpenLabel()}")
+        }
+    }
 
     if (!locationAutoFilled) cmp("位置", location, ai.location)
     cmp("房号", roomNo, ai.roomNo)
@@ -1251,8 +1366,8 @@ internal fun RecordDraft.pendingAiDiff(
     cmp("尾号", phoneTail, ai.phoneTail)
     cmp("爬楼说明", climbNote, ai.climbNote)
     cmp("备注", remark, ai.remark)
-    cmpTri("门状态", doorIntact, ai.doorIntact)
-    cmpTri("可否从上面开", canOpenFromAbove, ai.canOpenFromAbove)
+    cmpDoor(doorIntact, ai.doorIntact)
+    cmpOpen(canOpenFromAbove, ai.canOpenFromAbove)
     cmpTri("会下楼", willComeDown, ai.willComeDown)
     if (ai.gender == Gender.MALE || ai.gender == Gender.FEMALE) {
         if ((gender == Gender.MALE || gender == Gender.FEMALE) && gender != ai.gender) {
@@ -1341,99 +1456,40 @@ private fun RecognitionSummary(fields: List<String>, draft: RecordDraft) {
 }
 
 /**
- * Shows the raw OCR rows when the parser could not recognise order fields, so the rider can tap a
- * row and copy it into the field it belongs to instead of retyping the screenshot by hand.
+ * 「开门情况」三段式胶囊：按权重分配宽度、允许两行，保证「门好但下来拿」不被截断。
+ * 全部颜色来自语义令牌，不出现任何硬编码色值。
  */
 @Composable
-private fun OcrLinePicker(
-    lines: List<String>,
-    onPick: (String, OcrField) -> Unit,
-    onDismiss: () -> Unit,
+private fun DoorOpenOptionChip(
+    text: String,
+    selected: Boolean,
+    container: androidx.compose.ui.graphics.Color,
+    content: androidx.compose.ui.graphics.Color,
+    border: androidx.compose.ui.graphics.Color,
+    tag: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
 ) {
-    var selected by remember { mutableStateOf<String?>(null) }
     Surface(
-        modifier = Modifier.fillMaxWidth().testTag("ocr_line_picker"),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 38.dp).testTag(tag),
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) container else MaterialTheme.colorScheme.surface,
+        contentColor = if (selected) content else MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(
+            1.dp,
+            if (selected) border.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant,
+        ),
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_gallery),
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "OCR 识别原文",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = onDismiss) { Text("收起") }
-            }
+        Box(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
             Text(
-                text = "点一行，选择要填入的字段",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 2,
             )
-            Spacer(Modifier.height(8.dp))
-            lines.take(12).forEachIndexed { index, line ->
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { selected = line }
-                        .testTag("ocr_line_$index"),
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                ) {
-                    Text(
-                        text = line,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
         }
-    }
-
-    selected?.let { line ->
-        AlertDialog(
-            onDismissRequest = { selected = null },
-            title = { Text("填入哪个字段？") },
-            text = {
-                Column {
-                    Text(
-                        text = line,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    OcrField.entries.forEach { field ->
-                        TextButton(
-                            onClick = {
-                                onPick(line, field)
-                                selected = null
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("ocr_field_${field.name}"),
-                        ) {
-                            Text(field.label, modifier = Modifier.fillMaxWidth())
-                        }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { selected = null }) { Text("取消") } },
-        )
     }
 }

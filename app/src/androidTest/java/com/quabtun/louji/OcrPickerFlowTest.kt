@@ -5,13 +5,11 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.net.Uri
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.quabtun.louji.data.SharePayload
@@ -27,8 +25,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * End-to-end check for the "OCR found text but no order fields" fallback: the raw OCR rows must
- * reach the edit screen and a tapped row must fill the field the rider chooses.
+ * OCR 原文拾取已彻底下线：订单截图只做自动字段填入，编辑页不再出现 `ocr_line_picker`。
  */
 @RunWith(AndroidJUnit4::class)
 class OcrPickerFlowTest {
@@ -50,10 +47,10 @@ class OcrPickerFlowTest {
     }
 
     @Test
-    fun rawOcrLineFillsRoomFieldFromThePicker(): Unit = runBlocking {
+    fun orderScreenshotAutoFillsFieldsWithoutRawLinePicker(): Unit = runBlocking {
         val app = ApplicationProvider.getApplicationContext<LouJiApp>()
-        val image = File(app.cacheDir, "ocr-picker-${UUID.randomUUID()}.png").apply {
-            writeBytes(textPng("今日特价 18 元 牛肉面"))
+        val image = File(app.cacheDir, "ocr-order-${UUID.randomUUID()}.png").apply {
+            writeBytes(textPng("某巷3栋302房尾号4821"))
         }
         val uri = Uri.fromFile(image)
 
@@ -64,23 +61,15 @@ class OcrPickerFlowTest {
         )
         val media = app.container.mediaStore.importFromUri(uri)
 
-        // Same payload shape the share pipeline hands over on a parse failure.
         app.container.shareIntake.submit(SharePayload(ocr = ocr, imageMedia = media))
 
         compose.onNodeWithTag("create_record").performClick()
         compose.waitUntil(15_000) {
-            compose.onAllNodesWithTag("ocr_line_picker").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithTag("ocr_line_picker").performScrollTo().assertIsDisplayed()
-
-        val row = ocr.visualLines.indexOfFirst { it.contains("18") }.coerceAtLeast(0)
-        compose.onNodeWithTag("ocr_line_$row").performScrollTo().performClick()
-        compose.onNodeWithTag("ocr_field_ROOM").performClick()
-
-        compose.waitUntil(5_000) {
             compose.onAllNodesWithTag("field_room").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithTag("field_room").assertTextContains("18")
+        // 字段自动填入，且不再有 OCR 原文候选面板。
+        compose.onNodeWithTag("field_room").assertTextContains("302")
+        compose.onNodeWithTag("ocr_line_picker").assertDoesNotExist()
     }
 
     private fun textPng(text: String): ByteArray {

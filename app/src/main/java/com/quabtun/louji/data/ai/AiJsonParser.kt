@@ -1,5 +1,7 @@
 package com.quabtun.louji.data.ai
 
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.Gender
 import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
@@ -154,8 +156,8 @@ object AiJsonParser {
             phoneTail = phoneTail,
             gender = parseGender(textValue(find(Field.GENDER)?.second)),
             noStairs = noStairs,
-            doorIntact = parseTriState(textValue(find(Field.DOOR_INTACT)?.second)),
-            canOpenFromAbove = parseTriState(textValue(find(Field.CAN_OPEN_FROM_ABOVE)?.second)),
+            doorIntact = parseDoorStatus(textValue(find(Field.DOOR_INTACT)?.second)),
+            canOpenFromAbove = parseDoorOpenOption(textValue(find(Field.CAN_OPEN_FROM_ABOVE)?.second)),
             willComeDown = parseTriState(textValue(find(Field.WILL_COME_DOWN)?.second)),
             trustList = trustList,
             climbNote = textValue(find(Field.CLIMB_NOTE)?.second)?.let { collapseSpaces(it).take(300) },
@@ -216,6 +218,28 @@ object AiJsonParser {
         "打不开", "开不了", "不可开", "不能开", "不能从上面开",
         "要爬", "需要爬", "需爬", "爬楼", "爬", "没电梯", "无电梯", "老小区无电梯",
         "需刷卡", "步梯", "不上楼", "不会", "不会下来", "不会下楼", "无" -> TriState.NO
+        else -> null
+    }
+
+    /** 门状态：兼容旧库里直接存的 YES/NO 以及新枚举名。 */
+    private fun parseDoorStatus(raw: String?): DoorStatus? = when (normalize(raw)) {
+        "INTACT", "YES", "TRUE", "1", "完好", "正常", "门完好", "门没问题", "好", "好的" ->
+            DoorStatus.INTACT
+        "DAMAGED", "NO", "FALSE", "0", "损坏", "坏", "坏了", "门坏", "门损坏", "有问题" ->
+            DoorStatus.DAMAGED
+        "NO_DOOR", "NODOOR", "没有门", "没门", "无门", "开放式" -> DoorStatus.NO_DOOR
+        else -> null
+    }
+
+    /** 开门情况：兼容旧库 YES/NO 与「门好但下来拿」。 */
+    private fun parseDoorOpenOption(raw: String?): DoorOpenOption? = when (normalize(raw)) {
+        "CAN_OPEN", "CANOPEN", "YES", "TRUE", "1",
+        "能开门", "能开", "可开", "能从上面开", "可从上面开" -> DoorOpenOption.CAN_OPEN
+        "CANNOT_OPEN", "CANNOTOPEN", "NO", "FALSE", "0",
+        "不能开门", "不能开", "不可开", "打不开", "开不了", "不能从上面开" ->
+            DoorOpenOption.CANNOT_OPEN
+        "COME_DOWN", "COMEDOWN", "门好但下来拿", "门好下来拿", "下来拿", "下楼拿", "会下来拿" ->
+            DoorOpenOption.COME_DOWN
         else -> null
     }
 

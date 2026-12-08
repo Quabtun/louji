@@ -116,6 +116,7 @@ interface RecordDao {
     )
     fun observeTrustListCounts(): Flow<TrustListCounts>
 
+    @Transaction
     @Query("SELECT * FROM records WHERE deletedAt > 0 ORDER BY deletedAt DESC")
     fun observeTrashed(): Flow<List<RecordWithAttachments>>
 

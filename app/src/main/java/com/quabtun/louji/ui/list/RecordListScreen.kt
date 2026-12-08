@@ -138,6 +138,8 @@ import com.quabtun.louji.data.db.RecordWithAttachments
 import com.quabtun.louji.model.AttachmentCategory
 import com.quabtun.louji.model.DateRange
 import com.quabtun.louji.model.DateRangePresets
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.MediaType
 import com.quabtun.louji.model.RecordFilter
 import com.quabtun.louji.model.RecordSort
@@ -1322,11 +1324,26 @@ private fun RecordCard(
                         floor = record.floor,
                         roomNo = record.roomNo,
                         noStairs = record.noStairs,
+                        showFloor = false,
                     )
 
                     val pills = buildList {
-                        if (record.willComeDown == TriState.YES) add(("down" to "会下楼"))
-                        if (record.doorIntact == TriState.NO) add(("door" to "门损坏"))
+                        val doorComeDown = record.doorIntact == DoorStatus.INTACT &&
+                            record.canOpenFromAbove == DoorOpenOption.COME_DOWN
+                        when (record.doorIntact) {
+                            DoorStatus.DAMAGED -> add("门损坏" to PillTone.DANGER)
+                            DoorStatus.NO_DOOR -> add("没有门" to PillTone.INFO)
+                            DoorStatus.INTACT -> when (record.canOpenFromAbove) {
+                                DoorOpenOption.COME_DOWN -> add("门好但下来拿" to PillTone.PASS)
+                                DoorOpenOption.CANNOT_OPEN -> add("不能开门" to PillTone.CLIMB)
+                                else -> Unit
+                            }
+                            DoorStatus.UNKNOWN -> Unit
+                        }
+                        // 「门好但下来拿」已隐含会下楼，避免同义绿标重复。
+                        if (record.willComeDown == TriState.YES && !doorComeDown) {
+                            add("会下楼" to PillTone.PASS)
+                        }
                     }
                     if (pills.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
@@ -1334,11 +1351,8 @@ private fun RecordCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            pills.forEach { (kind, value) ->
-                                when (kind) {
-                                    "down" -> SemanticPill(text = value, tone = PillTone.PASS)
-                                    "door" -> SemanticPill(text = value, tone = PillTone.DANGER)
-                                }
+                            pills.forEach { (value, tone) ->
+                                SemanticPill(text = value, tone = tone)
                             }
                         }
                     }

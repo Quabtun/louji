@@ -98,26 +98,43 @@ object LocalPrivacyRedactor {
     /**
      * 高德 Inputtips 隐私门禁：包含手机号/尾号/房号/证件/凭据或个人台账关键词时禁止发往云端，
      * 本地记录筛选不受影响。
+     *
+     * 地址样式（小区/路名 + 楼栋/门牌）必须放行：精确寻址依赖这些公开地名，过度拦截会让
+     * 「清风巷 43号」只能命中街道中心。房号结构（401房/1804室/3栋1804）仍一律拦截。
      */
     fun shouldBlockExternalMapSearch(keyword: String): Boolean {
         val value = keyword.trim()
         if (value.length < 2) return true
-        val digits = value.count { it.isDigit() }
-        val digitRatio = if (value.isEmpty()) 0f else digits.toFloat() / value.length.toFloat()
-        if (value.all { it.isDigit() } ||
-            (digitRatio > 0.6f && Regex("""\d{3,}""").containsMatchIn(value))
-        ) {
-            return true
-        }
+        // 1) 显式凭据/联系方式结构：一律拦截。
         if (PLAIN_PHONE_ONLY.containsMatchIn(value) ||
             PHONE_SEPARATED.containsMatchIn(value) ||
+            MASKED_PHONE.containsMatchIn(value) ||
+            PHONE_TAIL_LABEL.containsMatchIn(value) ||
             ID_CARD.containsMatchIn(value) ||
             EMAIL.containsMatchIn(value) ||
-            KEY_PREFIX.containsMatchIn(value)
+            KEY_PREFIX.containsMatchIn(value) ||
+            SERVICE_PHONE.containsMatchIn(value)
         ) {
             return true
         }
-        return PRIVACY_KEYWORDS.any { value.contains(it) }
+        // 2) 台账业务词（尾号/房号/备注/黑名单/门坏…）一票否决。
+        if (PRIVACY_KEYWORDS.any { value.contains(it) }) return true
+        // 3) 房号结构（401房 / 1804室 / 3栋1804）属于隐私，即使带小区名也不外发。
+        if (ROOM_NO_STRUCTURE.containsMatchIn(value)) return true
+        // 4) 地址样式放行：公开路名/小区名 + 楼栋/门牌，是精准寻址的必要输入。
+        if (looksLikeAddressQuery(value)) return false
+        // 5) 其余按原严格规则：纯数字或数字占比过高（疑似房号/编号）一律拦截。
+        if (value.all { it.isDigit() }) return true
+        val digits = value.count { it.isDigit() }
+        val digitRatio = digits.toFloat() / value.length.toFloat()
+        return digitRatio > 0.6f && Regex("""\d{3,}""").containsMatchIn(value)
+    }
+
+    /** 地址样式判定：强地名特征（路/街/巷/小区…）或「≥2 个汉字 + 弱门牌特征」。 */
+    private fun looksLikeAddressQuery(value: String): Boolean {
+        if (STRONG_ADDRESS_TOKENS.any { value.contains(it) }) return true
+        val cjkCount = value.count { it in '\u4e00'..'\u9fa5' }
+        return cjkCount >= 2 && WEAK_ADDRESS_TOKENS.any { value.contains(it) }
     }
 
     /** 外部导航目的地清洗：去除手机号/尾号/门禁密码/脱敏标记；清洗后为空则回退「目的地」。 */
@@ -295,6 +312,21 @@ object LocalPrivacyRedactor {
         "尾号", "手机", "电话", "联系", "房号", "门牌", "黑名单", "白名单", "备注",
         "客户", "顾客", "会下楼", "门坏", "门损", "密码", "男", "女", "差评", "投诉",
     )
+
+    /** 房号结构：401房 / 1804室 / 3栋1804，带小区名也不能外发。 */
+    private val ROOM_NO_STRUCTURE = Regex(
+        """\d{3,4}\s*(?:室|房|号房)|(?:栋|号楼|幢|座|单元|梯)\s*\d{3,4}(?!\d)""",
+    )
+
+    /** 强地名特征：出现即可判定为公开地址。 */
+    private val STRONG_ADDRESS_TOKENS = listOf(
+        "路", "街", "巷", "弄", "大道", "小区", "花园", "大厦", "公寓", "广场",
+        "村", "城", "苑", "园", "湾", "镇", "里", "院", "府", "庭", "中心",
+        "学校", "大学", "医院", "市场", "商城",
+    )
+
+    /** 弱门牌特征：需要同时有 ≥2 个汉字（路名/小区名）才按地址放行。 */
+    private val WEAK_ADDRESS_TOKENS = listOf("号", "栋", "号楼", "幢", "座", "单元", "梯", "层")
 
     private const val FALLBACK_DESTINATION = "目的地"
 

@@ -15,6 +15,8 @@ import com.quabtun.louji.data.db.RecordEntity
 import com.quabtun.louji.model.AttachmentCategory
 import com.quabtun.louji.model.CustomerProfile
 import com.quabtun.louji.model.DeliveryMethod
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.ElevatorType
 import com.quabtun.louji.model.FormErrors
 import com.quabtun.louji.model.Gender
@@ -24,6 +26,8 @@ import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
 import com.quabtun.louji.model.withLegacyRemarkMigrated
 import com.quabtun.louji.util.AddressGeocoder
+import com.quabtun.louji.util.BuildingCategory
+import com.quabtun.louji.util.BuildingCategoryClassifier
 import com.quabtun.louji.util.ClipboardOrderParser
 import com.quabtun.louji.util.FloorAutoFill
 import com.quabtun.louji.util.FloorDecision
@@ -62,8 +66,6 @@ data class RecordEditUiState(
     val message: String? = null,
     val loadFailed: Boolean = false,
     val recognizedFields: List<String> = emptyList(),
-    /** Raw OCR lines kept for the "OCR 原文候选" picker when parsing found nothing usable. */
-    val ocrLines: List<String> = emptyList(),
     /** True once the rider typed a floor by hand, so room edits no longer overwrite it. */
     val floorManuallyEdited: Boolean = false,
     /** True while the floor still comes from the room number's leading digit. */
@@ -74,6 +76,10 @@ data class RecordEditUiState(
     val resolvingLocation: Boolean = false,
     /** True after the address text was successfully matched to map coordinates. */
     val locationCoordinateMatched: Boolean = false,
+    /** 极端特例：识别为现代小区但确实要爬楼时，手动展开爬楼与门状态卡片。 */
+    val manualShowClimbDoor: Boolean = false,
+    /** 用户手动点过「要爬 / 免爬」，之后不再按地址类型自动改写。 */
+    val noStairsManuallyEdited: Boolean = false,
     /** Set when a save would duplicate a non-deleted record; the UI decides how to proceed. */
     val duplicateConflict: DuplicateRecordHit? = null,
 )
@@ -133,6 +139,9 @@ class RecordEditViewModel(
     private var saved = false
     private var addressResolveJob: Job? = null
 
+    /** AI 已明确给出爬楼决策时，地址类型自动默认不得覆盖它。 */
+    private var aiNoStairsExplicit = false
+
     fun initialize(
         requestedRecordId: Long?,
         duplicateId: Long? = null,
@@ -180,18 +189,26 @@ class RecordEditViewModel(
                 val shared = shareIntake.payload.value
                 var sharedAi: AiExtractedRecord? = null
                 var sharedImageFailed = false
+                var sharedRecognizedFields: List<String> = emptyList()
                 if (shared != null) {
                     shareIntake.consume()
                     shared.aiExtracted?.let { extracted ->
                         sharedAi = extracted
                         draft = draft.mergedWith(extracted, onlyBlank = true)
+                        sharedRecognizedFields = sharedRecognizedFields + extracted.labels()
                     }
-                    shared.text?.let { draft = draft.mergedWith(ClipboardOrderParser.parse(it)) }
+                    shared.text?.let { text ->
+                        val parsed = ClipboardOrderParser.parse(text)
+                        draft = draft.mergedWith(parsed)
+                        sharedRecognizedFields = sharedRecognizedFields + parsed.labels()
+                    }
                     // Reuse OCR/media produced by the receiving screen: the external URI may
                     // already be revoked, and a second OCR pass would double the cost.
                     val ocr = shared.ocr
-                    if (ocr != null && ocr.visualLines.isNotEmpty()) {
-                        draft = draft.mergedWith(ClipboardOrderParser.parse(ocr.rawText))
+                    if (ocr != null && ocr.rawText.isNotBlank()) {
+                        val parsed = ClipboardOrderParser.parse(ocr.rawText)
+                        draft = draft.mergedWith(parsed)
+                        sharedRecognizedFields = sharedRecognizedFields + parsed.labels()
                     }
                     if (ocr != null && ocr.errorReason != null) {
                         _ui.update { it.copy(message = "识别未完成：${ocr.errorReason}") }
@@ -205,7 +222,6 @@ class RecordEditViewModel(
                                 pendingMedia = it.pendingMedia + media.copy(
                                     category = AttachmentCategory.ORDER_SCREENSHOT,
                                 ),
-                                ocrLines = ocr?.visualLines.orEmpty(),
                             )
                         }
                     } else if (shared.imageUri != null) {
@@ -249,6 +265,15 @@ class RecordEditViewModel(
                     floorDecision = floorDecision.copy(autoFilledFromRoom = true)
                 }
 
+                // AI 明确给了爬楼决策就不再按地址类型改；新建记录按建筑类型给合理默认。
+                if (sharedAi?.noStairs != null) aiNoStairsExplicit = true
+                draft = applyCategoryDefault(
+                    draft = draft,
+                    isEditing = editingExisting,
+                    noStairsManuallyEdited = false,
+                    aiNoStairsExplicit = aiNoStairsExplicit,
+                )
+
                 val attachments = if (duplicateId == null) {
                     source?.attachments.orEmpty()
                 } else {
@@ -265,6 +290,7 @@ class RecordEditViewModel(
                         loadFailed = false,
                         floorManuallyEdited = floorDecision.manuallyEdited,
                         floorAutoFilledFromRoom = floorDecision.autoFilledFromRoom,
+                        recognizedFields = sharedRecognizedFields.distinct(),
                         message = when {
                             sharedImageFailed -> "分享的图片无法读取，可重新添加"
                             sharedAi != null -> "AI 已识别并填入"
@@ -286,13 +312,40 @@ class RecordEditViewModel(
         }
     }
 
-    fun setNoStairs(value: TriState) = updateDraft { copy(noStairs = value) }
+    fun setNoStairs(value: TriState) = _ui.update { state ->
+        // 手动选择后，地址类型自动默认不再改写用户的决定。
+        state.copy(draft = state.draft.copy(noStairs = value), noStairsManuallyEdited = true)
+    }
 
     fun setGender(value: Gender) = updateDraft { copy(gender = value) }
 
-    fun setDoorIntact(value: TriState) = updateDraft { copy(doorIntact = value) }
+    /** 门状态：切到损坏/没有门时，开门情况立即失效，避免旧子选项残留。 */
+    fun setDoorIntact(value: DoorStatus) = updateDraft {
+        copy(
+            doorIntact = value,
+            canOpenFromAbove = if (value == DoorStatus.INTACT) {
+                canOpenFromAbove
+            } else {
+                DoorOpenOption.UNKNOWN
+            },
+        )
+    }
 
-    fun setCanOpenFromAbove(value: TriState) = updateDraft { copy(canOpenFromAbove = value) }
+    /** 开门情况：选「门好但下来拿」时同步为会下楼。 */
+    fun setCanOpenFromAbove(value: DoorOpenOption) = updateDraft {
+        copy(
+            canOpenFromAbove = value,
+            willComeDown = if (value == DoorOpenOption.COME_DOWN) {
+                TriState.YES
+            } else {
+                willComeDown
+            },
+        )
+    }
+
+    fun toggleManualClimbDoor() = _ui.update {
+        it.copy(manualShowClimbDoor = !it.manualShowClimbDoor)
+    }
 
     fun setWillComeDown(value: TriState) = updateDraft { copy(willComeDown = value) }
 
@@ -315,7 +368,7 @@ class RecordEditViewModel(
             } else {
                 state.locationCoordinateMatched
             },
-            draft = draft,
+            draft = state.withCategoryDefault(draft),
         )
     }.also {
         scheduleAddressResolve(LOCATION_INPUT_DEBOUNCE_MS)
@@ -324,7 +377,9 @@ class RecordEditViewModel(
     /** Result of a successful "use current location": text plus the pin behind it. */
     fun setLocationWithCoordinates(location: String, latitude: Double?, longitude: Double?) {
         _ui.update { state ->
-            val next = state.draft.copy(location = location.take(60))
+            val next = state.withCategoryDefault(
+                state.draft.copy(location = location.take(60)),
+            )
             state.copy(
                 locationAutoFilled = false,
                 draft = next.withCoordinates(latitude, longitude),
@@ -431,7 +486,7 @@ class RecordEditViewModel(
     fun setFloor(value: String) = _ui.update { state ->
         val decision = FloorAutoFill.fromFloorInput(value)
         state.copy(
-            draft = state.draft.copy(floor = decision.floor),
+            draft = state.withCategoryDefault(state.draft.copy(floor = decision.floor)),
             floorManuallyEdited = decision.manuallyEdited,
             floorAutoFilledFromRoom = decision.autoFilledFromRoom,
         )
@@ -445,7 +500,9 @@ class RecordEditViewModel(
         val roomNo = value.take(24)
         val decision = FloorAutoFill.fromRoom(roomNo, state.floorDecision())
         state.copy(
-            draft = state.draft.copy(roomNo = roomNo, floor = decision.floor),
+            draft = state.withCategoryDefault(
+                state.draft.copy(roomNo = roomNo, floor = decision.floor),
+            ),
             floorManuallyEdited = decision.manuallyEdited,
             floorAutoFilledFromRoom = decision.autoFilledFromRoom,
         )
@@ -709,7 +766,6 @@ class RecordEditViewModel(
                         it.copy(
                             recognizing = false,
                             aiAnalyzing = false,
-                            ocrLines = ocr.visualLines,
                         )
                     }
                     if (onAiExtracted != null) {
@@ -721,7 +777,6 @@ class RecordEditViewModel(
                             state.copy(
                                 recognizing = false,
                                 aiAnalyzing = false,
-                                ocrLines = ocr.visualLines,
                                 message = "AI 已识别并填入",
                             )
                         }
@@ -737,11 +792,10 @@ class RecordEditViewModel(
                     _ui.update {
                         it.copy(
                             recognizing = false,
-                            ocrLines = ocr.visualLines,
                             message = when {
                                 reason != null ->
-                                    "AI 识别失败（$reason），已展示 OCR 原文可手动点选"
-                                else -> "没识别到订单字段，可从下方 OCR 原文拾取" +
+                                    "AI 识别失败（$reason），未提取到有效字段，请手动补充"
+                                else -> "未识别到有效订单字段，请手动填写" +
                                     (importFailure?.let { "（$it）" } ?: "")
                             },
                         )
@@ -753,7 +807,6 @@ class RecordEditViewModel(
                         it.copy(
                             recognizing = false,
                             recognizedFields = parsed.labels(),
-                            ocrLines = ocr.visualLines,
                             message = "已识别 ${parsed.labels().size} 项，确认后填入",
                         )
                     }
@@ -765,7 +818,6 @@ class RecordEditViewModel(
                     it.copy(
                         recognizing = false,
                         recognizedFields = parsed.labels(),
-                        ocrLines = ocr.visualLines,
                         message = "已识别并填入：" + parsed.labels().joinToString("、"),
                     )
                 }
@@ -776,7 +828,6 @@ class RecordEditViewModel(
                 it.copy(
                     recognizing = false,
                     aiAnalyzing = false,
-                    ocrLines = ocr.visualLines,
                     message = listOfNotNull(ocr.errorReason, importFailure)
                         .firstOrNull()
                         ?.let { reason -> "识别未完成：$reason" }
@@ -784,55 +835,6 @@ class RecordEditViewModel(
                 )
             }
         }
-    }
-
-    /** Applies one raw OCR line to a field the rider picked from the candidate panel. */
-    fun applyOcrLine(line: String, field: OcrField) {
-        val value = line.trim().take(120)
-        if (value.isEmpty()) return
-        when (field) {
-            OcrField.LOCATION -> {
-                val address = ClipboardOrderParser.splitAddress(value)
-                _ui.update { state ->
-                    val roomNo = address.roomNo?.take(24) ?: state.draft.roomNo
-                    val decision = FloorAutoFill.fromLocationParsed(
-                        current = state.floorDecision(),
-                        addressFloor = address.floor,
-                        roomNo = roomNo,
-                    )
-                    state.copy(
-                        draft = state.draft.copy(
-                            location = (address.location ?: value).take(60),
-                            floor = decision.floor,
-                            roomNo = roomNo,
-                            latitude = null,
-                            longitude = null,
-                        ),
-                        locationAutoFilled = false,
-                        floorManuallyEdited = decision.manuallyEdited,
-                        floorAutoFilledFromRoom = decision.autoFilledFromRoom,
-                    )
-                }
-                resolveLocationCoordinates()
-            }
-            OcrField.FLOOR -> {
-                val digits = Regex("""\d{1,3}""").find(value)?.value
-                if (digits != null) setFloor(digits)
-            }
-            OcrField.ROOM -> {
-                val room = Regex("""[A-Za-z]?\d{1,3}-?\d{0,4}""").find(value)?.value
-                if (room != null) setRoomNo(room)
-            }
-            OcrField.PHONE_TAIL -> {
-                val digits = value.filter(Char::isDigit)
-                if (digits.length >= 4) updateDraft { copy(phoneTail = digits.takeLast(4)) }
-            }
-            OcrField.REMARK -> updateDraft { copy(remark = value.take(300)) }
-        }
-    }
-
-    fun clearOcrLines() {
-        _ui.update { it.copy(ocrLines = emptyList()) }
     }
 
     fun applyParsed(parsed: ParsedOrder, overwrite: Boolean) {
@@ -981,7 +983,45 @@ class RecordEditViewModel(
     }
 
     private fun updateDraft(transform: RecordDraft.() -> RecordDraft) {
-        _ui.update { it.copy(draft = it.draft.transform()) }
+        _ui.update { state ->
+            state.copy(draft = state.withCategoryDefault(state.draft.transform()))
+        }
+    }
+
+    private fun RecordEditUiState.withCategoryDefault(draft: RecordDraft): RecordDraft =
+        applyCategoryDefault(
+            draft = draft,
+            isEditing = isEditing,
+            noStairsManuallyEdited = noStairsManuallyEdited,
+            aiNoStairsExplicit = aiNoStairsExplicit,
+        )
+
+    /**
+     * 新建记录按地址类型给爬楼默认值：现代小区默认免爬、老楼/街巷默认要爬。
+     * 用户手动选过、AI 明确给过、或正在编辑历史记录时一律不覆盖。
+     */
+    private fun applyCategoryDefault(
+        draft: RecordDraft,
+        isEditing: Boolean,
+        noStairsManuallyEdited: Boolean,
+        aiNoStairsExplicit: Boolean,
+    ): RecordDraft {
+        if (isEditing || noStairsManuallyEdited || aiNoStairsExplicit) return draft
+        val category = BuildingCategoryClassifier.classify(
+            location = draft.location,
+            floor = draft.floor,
+            roomNo = draft.roomNo,
+            extraHint = listOf(draft.climbNote, draft.remark)
+                .filter { it.isNotBlank() }
+                .joinToString(" "),
+        )
+        return when (category) {
+            BuildingCategory.RESIDENTIAL_COMPOUND ->
+                if (draft.noStairs == TriState.YES) draft else draft.copy(noStairs = TriState.YES)
+            BuildingCategory.OLD_WALKUP_WITH_FLOOR ->
+                if (draft.noStairs == TriState.NO) draft else draft.copy(noStairs = TriState.NO)
+            BuildingCategory.UNCLASSIFIED -> draft
+        }
     }
 
     private fun RecordEditUiState.floorDecision(): FloorDecision = FloorDecision(
@@ -1004,7 +1044,7 @@ class RecordEditViewModel(
                 overwrite = overwrite,
             )
             state.copy(
-                draft = merged.copy(floor = decision.floor),
+                draft = state.withCategoryDefault(merged.copy(floor = decision.floor)),
                 floorManuallyEdited = decision.manuallyEdited,
                 floorAutoFilledFromRoom = decision.autoFilledFromRoom,
             )
@@ -1021,6 +1061,8 @@ class RecordEditViewModel(
         overwrite: Boolean,
     ): RecordEditUiState {
         val aiLocation = extracted.location?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
+        // 模型明确给出爬楼决策时，后续地址类型默认不得覆盖它。
+        if (extracted.noStairs != null) aiNoStairsExplicit = true
         val merged = draft.mergedWith(
             ai = extracted,
             onlyBlank = !overwrite,
@@ -1034,7 +1076,7 @@ class RecordEditViewModel(
         )
         val autoFilledReplaced = locationAutoFilled && aiLocation != null
         return copy(
-            draft = merged.copy(floor = decision.floor),
+            draft = withCategoryDefault(merged.copy(floor = decision.floor)),
             floorManuallyEdited = decision.manuallyEdited,
             floorAutoFilledFromRoom = decision.autoFilledFromRoom,
             locationAutoFilled = if (autoFilledReplaced) false else locationAutoFilled,
@@ -1137,7 +1179,7 @@ private fun RecordDraft.mergedWith(
     val tail = ai.phoneTail?.filter(Char::isDigit)?.takeLast(4)?.takeIf { it.length == 4 }
     val aiLocation = ai.location?.trim()?.take(60)?.takeIf { it.isNotEmpty() }
     val replacedAutoLocation = locationAutoFilled && aiLocation != null
-    return copy(
+    val merged = copy(
         location = pick(location, aiLocation, force = locationAutoFilled),
         latitude = if (replacedAutoLocation) null else latitude,
         longitude = if (replacedAutoLocation) null else longitude,
@@ -1154,13 +1196,14 @@ private fun RecordDraft.mergedWith(
             else -> noStairs
         },
         doorIntact = when {
-            (ai.doorIntact == TriState.YES || ai.doorIntact == TriState.NO) &&
-                (!onlyBlank || doorIntact == TriState.UNKNOWN) -> ai.doorIntact
+            ai.doorIntact != null &&
+                (!onlyBlank || doorIntact == DoorStatus.UNKNOWN) -> ai.doorIntact
             else -> doorIntact
         },
         canOpenFromAbove = when {
-            (ai.canOpenFromAbove == TriState.YES || ai.canOpenFromAbove == TriState.NO) &&
-                (!onlyBlank || canOpenFromAbove == TriState.UNKNOWN) -> ai.canOpenFromAbove
+            ai.canOpenFromAbove != null &&
+                (!onlyBlank || canOpenFromAbove == DoorOpenOption.UNKNOWN) ->
+                ai.canOpenFromAbove
             else -> canOpenFromAbove
         },
         willComeDown = when {
@@ -1172,6 +1215,22 @@ private fun RecordDraft.mergedWith(
         climbNote = pick(climbNote, ai.climbNote?.trim()?.take(300)?.takeIf { it.isNotEmpty() }),
         remark = pick(remark, ai.remark?.trim()?.take(300)?.takeIf { it.isNotEmpty() }),
     )
+    // 合并后统一收口：门非完好时开门情况无效；门好但下来拿时同步会下楼。
+    val open = if (merged.doorIntact == DoorStatus.INTACT) {
+        merged.canOpenFromAbove
+    } else {
+        DoorOpenOption.UNKNOWN
+    }
+    return merged.copy(
+        canOpenFromAbove = open,
+        willComeDown = if (open == DoorOpenOption.COME_DOWN &&
+            merged.willComeDown == TriState.UNKNOWN
+        ) {
+            TriState.YES
+        } else {
+            merged.willComeDown
+        },
+    )
 }
 
 internal fun AiExtractedRecord.labels(): List<String> = buildList {
@@ -1182,18 +1241,9 @@ internal fun AiExtractedRecord.labels(): List<String> = buildList {
     if (gender != null && gender != Gender.UNKNOWN) add("性别")
     if (noStairs != null) add("爬楼决策")
     if (doorIntact != null) add("门状态")
-    if (canOpenFromAbove != null) add("可否从上面开")
+    if (canOpenFromAbove != null) add("开门情况")
     if (willComeDown != null) add("会下楼")
     if (trustList != null) add("名单")
     if (!climbNote.isNullOrBlank()) add("爬楼说明")
     if (!remark.isNullOrBlank()) add("备注")
 }.distinct()
-
-/** Fields the rider can fill from a raw OCR line. */
-enum class OcrField(val label: String) {
-    LOCATION("位置"),
-    FLOOR("楼层"),
-    ROOM("房号"),
-    PHONE_TAIL("尾号"),
-    REMARK("备注"),
-}

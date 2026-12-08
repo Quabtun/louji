@@ -198,6 +198,32 @@ class LocalPrivacyRedactorTest {
         assertFalse(result.redactedText.contains("5678"))
     }
 
+    // 12. 地址样式放行（精准寻址需要公开门牌），房号/掩码手机号/纯编号仍然拦截。
+    @Test
+    fun mapSearchGateAllowsRealAddressesButStillBlocksRooms() {
+        listOf(
+            "清风巷 43号一单元",
+            "清风巷43号",
+            "北一路9栋",
+            "阳光花园3栋2单元",
+            "某镇清风巷",
+        ).forEach {
+            assertFalse("地址应放行：$it", LocalPrivacyRedactor.shouldBlockExternalMapSearch(it))
+        }
+        listOf(
+            "3302",
+            "1804",
+            "13812345678",
+            "138****5678",
+            "尾号 4624",
+            "3-501",
+            "清风巷43号一单元401房",
+            "阳光花园3栋1804室",
+        ).forEach {
+            assertTrue("隐私应拦截：$it", LocalPrivacyRedactor.shouldBlockExternalMapSearch(it))
+        }
+    }
+
     // 11. enrichExtractedRecord 本地互补：拆粘连房号、补尾号/楼层/下楼决策。
     @Test
     fun enrichExtractedRecordFillsMissingFromLocalRules() {

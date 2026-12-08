@@ -7,6 +7,8 @@ import com.quabtun.louji.BuildConfig
 import com.quabtun.louji.data.db.RecordEntity
 import com.quabtun.louji.model.AttachmentCategory
 import com.quabtun.louji.model.DeliveryMethod
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.ElevatorType
 import com.quabtun.louji.model.Gender
 import com.quabtun.louji.model.MediaDraft
@@ -681,10 +683,8 @@ class BackupManager(
         phoneTail = backup.phoneTail.take(8),
         floor = backup.floor.take(12),
         roomNo = backup.roomNo.take(24),
-        doorIntact = runCatching { TriState.valueOf(backup.doorIntact) }
-            .getOrDefault(TriState.UNKNOWN),
-        canOpenFromAbove = runCatching { TriState.valueOf(backup.canOpenFromAbove) }
-            .getOrDefault(TriState.UNKNOWN),
+        doorIntact = DoorStatus.fromStorage(backup.doorIntact),
+        canOpenFromAbove = DoorOpenOption.fromStorage(backup.canOpenFromAbove),
         noStairs = runCatching { TriState.valueOf(backup.noStairs) }
             .getOrDefault(TriState.UNKNOWN),
         willComeDown = runCatching { TriState.valueOf(backup.willComeDown) }
@@ -747,11 +747,8 @@ class BackupManager(
             elevatorType = runCatching { ElevatorType.valueOf(elevatorType) }
                 .getOrDefault(ElevatorType.UNKNOWN),
             accessCode = accessCode.take(24),
-            doorIntact = runCatching { com.quabtun.louji.model.TriState.valueOf(doorIntact) }
-                .getOrDefault(com.quabtun.louji.model.TriState.UNKNOWN),
-            canOpenFromAbove = runCatching {
-                com.quabtun.louji.model.TriState.valueOf(canOpenFromAbove)
-            }.getOrDefault(com.quabtun.louji.model.TriState.UNKNOWN),
+            doorIntact = DoorStatus.fromStorage(doorIntact),
+            canOpenFromAbove = DoorOpenOption.fromStorage(canOpenFromAbove),
             lockerInfo = lockerInfo.take(200),
             accessTags = accessTags.take(8).map { it.take(20) },
             notes = notes.take(500),

@@ -6,6 +6,42 @@ enum class TriState {
     UNKNOWN,
 }
 
+/** 单元门/楼门状态（兼容历史库与备份中的 YES/NO/UNKNOWN）。 */
+enum class DoorStatus {
+    INTACT,   // 完好
+    DAMAGED,  // 损坏
+    NO_DOOR,  // 没有门
+    UNKNOWN,  // 未填写
+    ;
+
+    companion object {
+        fun fromStorage(raw: String?): DoorStatus = when (raw?.trim()?.uppercase()) {
+            "INTACT", "YES" -> INTACT
+            "DAMAGED", "NO" -> DAMAGED
+            "NO_DOOR" -> NO_DOOR
+            else -> UNKNOWN
+        }
+    }
+}
+
+/** 门完好时的开门/下楼情况（仅当门状态为完好时有效；兼容历史 YES/NO/UNKNOWN）。 */
+enum class DoorOpenOption {
+    CAN_OPEN,     // 能开门
+    CANNOT_OPEN,  // 不能开门
+    COME_DOWN,    // 门好但下来拿
+    UNKNOWN,      // 未填写
+    ;
+
+    companion object {
+        fun fromStorage(raw: String?): DoorOpenOption = when (raw?.trim()?.uppercase()) {
+            "CAN_OPEN", "YES" -> CAN_OPEN
+            "CANNOT_OPEN", "NO" -> CANNOT_OPEN
+            "COME_DOWN" -> COME_DOWN
+            else -> UNKNOWN
+        }
+    }
+}
+
 enum class Gender {
     MALE,
     FEMALE,

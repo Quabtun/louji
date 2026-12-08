@@ -268,4 +268,94 @@ class ClipboardOrderParserTest {
         val hint = ClipboardOrderParser.parse("放鞋架 别按铃 家里有狗").remarkHint
         assertEquals("别按铃、家里有狗", hint)
     }
+
+    @Test
+    fun splitsBracketWrappedCompoundAddress() {
+        val a = ClipboardOrderParser.splitAddress("清风巷（43号一单元401房）")
+        assertEquals("清风巷 43号一单元", a.location)
+        assertEquals("401", a.roomNo)
+        assertEquals("4", a.floor)
+
+        val b = ClipboardOrderParser.splitAddress("488 m 幸福小区(2栋602房) 导航")
+        assertEquals("幸福小区 2栋", b.location)
+        assertEquals("602", b.roomNo)
+        assertEquals("6", b.floor)
+
+        val c = ClipboardOrderParser.splitAddress("阳光花园（1804室）")
+        assertEquals("阳光花园", c.location)
+        assertEquals("1804", c.roomNo)
+        assertEquals("1", c.floor)
+    }
+
+    @Test
+    fun parses401RoomSuffix() {
+        val parsed = ClipboardOrderParser.parse("清风巷 43号一单元401房 尾号4624")
+
+        assertEquals("清风巷 43号一单元", parsed.location)
+        assertEquals("401", parsed.roomNo)
+        assertEquals("4", parsed.floor)
+        assertEquals("4624", parsed.phoneTail)
+    }
+
+    @Test
+    fun riderOrderPageIgnoresMapNoiseAndGoods() {
+        val parsed = ClipboardOrderParser.parse(
+            """
+            18:37 9 KB/S 62
+            5.72 5G
+            某路
+            1栋 反馈
+            3号楼, |西北门
+            某中学
+            E南 6号楼
+            1单元4层
+            送
+            |某中心 2栋
+            骑行
+            北一路
+            9栋
+            建议优先面对面交付，携手打造更省心的配送体验
+            剩余 24分钟(19:02前送达) #4
+            某糕点店
+            488 m 清风巷（43号一单元401房） 导航
+            闵**** 尾号4624
+            货品 实付¥20.9
+            某商品甲 x1 ¥12
+            某商品乙1支-350ml x1 ¥15.9
+            优惠 ¥10.7
+            未联系 遇到问题 拍照送达 我已送达
+            """.trimIndent(),
+        )
+
+        assertEquals("清风巷 43号一单元", parsed.location)
+        assertEquals("401", parsed.roomNo)
+        assertEquals("4", parsed.floor)
+        assertEquals("4624", parsed.phoneTail)
+        assertNull(parsed.remarkHint)
+    }
+
+    @Test
+    fun bracketRoomWithoutSuffixIsStillExtracted() {
+        val a = ClipboardOrderParser.splitAddress("清风巷（12号一单元401）")
+        assertEquals("清风巷 12号一单元", a.location)
+        assertEquals("401", a.roomNo)
+        assertEquals("4", a.floor)
+
+        val b = ClipboardOrderParser.parse("某小区 3楼 318")
+        assertEquals("某小区", b.location)
+        assertEquals("318", b.roomNo)
+        assertEquals("3", b.floor)
+    }
+
+    @Test
+    fun letterPrefixedRoomsAreExtracted() {
+        val parsed = ClipboardOrderParser.parse("某公寓 B座 A502房 尾号 4821")
+        assertEquals("某公寓 B座", parsed.location)
+        assertEquals("A502", parsed.roomNo)
+        assertEquals("5", parsed.floor)
+        assertEquals("4821", parsed.phoneTail)
+
+        val bare = ClipboardOrderParser.parse("某工业园 3楼 318")
+        assertEquals("318", bare.roomNo)
+    }
 }

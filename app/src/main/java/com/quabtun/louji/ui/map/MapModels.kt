@@ -1,5 +1,7 @@
 package com.quabtun.louji.ui.map
 
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
 import java.util.Locale
@@ -17,8 +19,8 @@ data class MapRecordPin(
     val roomNo: String,
     val noStairs: TriState,
     val willComeDown: TriState,
-    val doorIntact: TriState,
-    val canOpenFromAbove: TriState,
+    val doorIntact: DoorStatus,
+    val canOpenFromAbove: DoorOpenOption,
     val remark: String,
     val latitude: Double,
     val longitude: Double,
@@ -107,10 +109,14 @@ data class MapAdjustLocationState(
     val originalLocation: String,
     val latitude: Double,
     val longitude: Double,
+    /** 针尖位置的逆地理结果（只读展示，可一键「采用此地址」写入 [editedLocation]）。 */
     val resolvedAddress: String = "",
+    /** 用户可编辑的位置名称；确认时随坐标一起写回记录。 */
+    val editedLocation: String = originalLocation,
     val resolvingAddress: Boolean = false,
+    /** 正在按 [editedLocation] 正向寻址。 */
+    val searchingAddress: Boolean = false,
     val isDragging: Boolean = false,
-    val updateAddressText: Boolean = false,
 )
 
 data class MapUiState(

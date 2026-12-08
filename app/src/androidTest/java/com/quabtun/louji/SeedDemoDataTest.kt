@@ -9,6 +9,8 @@ import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.Gender
 import com.quabtun.louji.model.MediaDraft
 import com.quabtun.louji.model.RecordDraft
@@ -46,8 +48,8 @@ class SeedDemoDataTest {
                     phoneTail = "4821",
                     floor = "7",
                     roomNo = "2-301",
-                    doorIntact = TriState.YES,
-                    canOpenFromAbove = TriState.YES,
+                    doorIntact = DoorStatus.INTACT,
+                    canOpenFromAbove = DoorOpenOption.CAN_OPEN,
                     noStairs = TriState.YES,
                     willComeDown = TriState.YES,
                     personalityTags = listOf("好沟通", "爽快"),
@@ -66,8 +68,8 @@ class SeedDemoDataTest {
                     phoneTail = "1366",
                     floor = "12",
                     roomNo = "1201",
-                    doorIntact = TriState.YES,
-                    canOpenFromAbove = TriState.NO,
+                    doorIntact = DoorStatus.INTACT,
+                    canOpenFromAbove = DoorOpenOption.CANNOT_OPEN,
                     noStairs = TriState.NO,
                     willComeDown = TriState.NO,
                     personalityTags = listOf("要求多", "必须送上门"),
@@ -86,8 +88,8 @@ class SeedDemoDataTest {
                     phoneTail = "9087",
                     floor = "3",
                     roomNo = "305",
-                    doorIntact = TriState.NO,
-                    canOpenFromAbove = TriState.UNKNOWN,
+                    doorIntact = DoorStatus.DAMAGED,
+                    canOpenFromAbove = DoorOpenOption.UNKNOWN,
                     noStairs = TriState.YES,
                     willComeDown = TriState.YES,
                     personalityTags = listOf("电话不接"),
@@ -106,8 +108,8 @@ class SeedDemoDataTest {
                     phoneTail = "2145",
                     floor = "21",
                     roomNo = "2103",
-                    doorIntact = TriState.YES,
-                    canOpenFromAbove = TriState.YES,
+                    doorIntact = DoorStatus.INTACT,
+                    canOpenFromAbove = DoorOpenOption.CAN_OPEN,
                     noStairs = TriState.NO,
                     willComeDown = TriState.YES,
                     personalityTags = listOf("爽快"),

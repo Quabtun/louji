@@ -60,6 +60,12 @@ class MapViewModel(
     private var searchJob: Job? = null
     private var syncJob: Job? = null
     private var adjustGeocodeJob: Job? = null
+
+    /** 调整模式逆地理请求代际号：单调递增，只有最新一次的结果会被采纳。 */
+    private var adjustRequestSeq: Long = 0L
+
+    /** 进入调整模式前的视角，退出时恢复（调整期间强制 2D 防视差）。 */
+    private var perspectiveBeforeAdjust: MapPerspective? = null
     private var pendingFocusRecordId: Long? = null
     private val attemptedGeocodeLocations = mutableSetOf<String>()
 
@@ -355,9 +361,12 @@ class MapViewModel(
     // 拖动地图修改位置（中心大头针微调模式）
     // ---------------------------------------------------------------------
 
-    /** 已定位标点进入调整模式：地图中心对准该点，拖到哪就改到哪。 */
-    fun startAdjustingPin(pin: MapRecordPin) {
+    /** 已定位标点进入调整模式：切 2D 防视差，镜头对准该点并立即逆地理编码。 */
+    fun startAdjustingPin(context: Context, pin: MapRecordPin) {
         adjustGeocodeJob?.cancel()
+        // 代际号递增：任何在途逆地理旧请求回来后都会被丢弃。
+        adjustRequestSeq++
+        perspectiveBeforeAdjust = _ui.value.perspective
         _ui.update {
             it.copy(
                 adjustingLocation = MapAdjustLocationState(
@@ -365,8 +374,11 @@ class MapViewModel(
                     originalLocation = pin.location,
                     latitude = pin.latitude,
                     longitude = pin.longitude,
-                    resolvedAddress = pin.location,
+                    editedLocation = pin.location,
+                    resolvingAddress = true,
                 ),
+                // 3D 倾斜下针尖位置与视觉落点存在视差，调整期间强制 2D。
+                perspective = MapPerspective.VIEW_2D,
                 selectedPin = null,
                 pickedPoint = null,
                 expandedClusterId = null,
@@ -376,33 +388,45 @@ class MapViewModel(
         viewModelScope.launch {
             _cameraMoveEvent.emit(MapCameraTarget(pin.latitude, pin.longitude, 17f))
         }
+        // 进入调整模式立刻解析初始中心，卡片不必等用户拖动才有地址。
+        scheduleAdjustReverseGeocode(context, pin.latitude, pin.longitude, immediate = true)
     }
 
-    /** 未定位记录进入调整模式：以当前地图中心或已有参考中心为起点。 */
-    fun startAdjustingUnlocated(record: MapUnlocatedRecord, fallbackCenter: Pair<Double, Double>?) {
+    /** 未定位记录进入调整模式：以当前地图中心或已有参考中心为起点，同样立刻逆地理编码。 */
+    fun startAdjustingUnlocated(
+        context: Context,
+        record: MapUnlocatedRecord,
+        fallbackCenter: Pair<Double, Double>?,
+    ) {
         adjustGeocodeJob?.cancel()
+        adjustRequestSeq++
+        perspectiveBeforeAdjust = _ui.value.perspective
         val center = fallbackCenter?.takeIf {
             MapPinFiltering.isValidCoordinate(it.first, it.second)
         } ?: _ui.value.myLocation
+        val latitude = center?.first ?: DEFAULT_CENTER.first
+        val longitude = center?.second ?: DEFAULT_CENTER.second
         _ui.update {
             it.copy(
                 adjustingLocation = MapAdjustLocationState(
                     recordId = record.recordId,
                     originalLocation = record.location,
-                    latitude = center?.first ?: DEFAULT_CENTER.first,
-                    longitude = center?.second ?: DEFAULT_CENTER.second,
+                    latitude = latitude,
+                    longitude = longitude,
+                    editedLocation = record.location,
+                    resolvingAddress = true,
                 ),
+                perspective = MapPerspective.VIEW_2D,
                 selectedPin = null,
                 pickedPoint = null,
                 expandedClusterId = null,
                 bindingRecord = null,
             )
         }
-        center?.let {
-            viewModelScope.launch {
-                _cameraMoveEvent.emit(MapCameraTarget(it.first, it.second, 17f))
-            }
+        viewModelScope.launch {
+            _cameraMoveEvent.emit(MapCameraTarget(latitude, longitude, 17f))
         }
+        scheduleAdjustReverseGeocode(context, latitude, longitude, immediate = true)
     }
 
     fun onAdjustCameraMoving(latitude: Double, longitude: Double) {
@@ -421,7 +445,6 @@ class MapViewModel(
 
     fun onAdjustCameraSettled(context: Context, latitude: Double, longitude: Double) {
         if (!MapPinFiltering.isValidCoordinate(latitude, longitude)) return
-        val appContext = context.applicationContext
         _ui.update { state ->
             val adjust = state.adjustingLocation ?: return@update state
             state.copy(
@@ -433,62 +456,155 @@ class MapViewModel(
                 ),
             )
         }
+        scheduleAdjustReverseGeocode(context, latitude, longitude, immediate = false)
+    }
+
+    /**
+     * 逆地理编码针尖位置。用单调递增的 [adjustRequestSeq] 判定结果是否过期（不再依赖浮点相等），
+     * 快速拖动时旧请求的返回一定被丢弃，卡片不会闪回上一个位置的地址。
+     */
+    private fun scheduleAdjustReverseGeocode(
+        context: Context,
+        latitude: Double,
+        longitude: Double,
+        immediate: Boolean,
+    ) {
         adjustGeocodeJob?.cancel()
+        val requestId = ++adjustRequestSeq
+        val appContext = context.applicationContext
         adjustGeocodeJob = viewModelScope.launch {
-            delay(ADJUST_DEBOUNCE_MS)
+            if (!immediate) delay(ADJUST_DEBOUNCE_MS)
             val address = runCatching {
                 reverseGeocode(appContext, latitude, longitude)
             }.getOrNull().orEmpty()
             _ui.update { state ->
-                val adjust = state.adjustingLocation
-                if (adjust == null ||
-                    adjust.latitude != latitude ||
-                    adjust.longitude != longitude
-                ) {
-                    state
-                } else {
-                    state.copy(
-                        adjustingLocation = adjust.copy(
-                            resolvedAddress = address,
-                            resolvingAddress = false,
-                        ),
-                    )
-                }
+                if (requestId != adjustRequestSeq) return@update state
+                val adjust = state.adjustingLocation ?: return@update state
+                state.copy(
+                    adjustingLocation = adjust.copy(
+                        resolvedAddress = address,
+                        resolvingAddress = false,
+                    ),
+                )
             }
         }
     }
 
-    fun setAdjustUpdateAddressText(checked: Boolean) {
+    /** 用户编辑位置名称（确认时随坐标一起写回记录）。 */
+    fun setAdjustEditedLocation(value: String) {
         _ui.update { state ->
             val adjust = state.adjustingLocation ?: return@update state
-            state.copy(adjustingLocation = adjust.copy(updateAddressText = checked))
+            state.copy(adjustingLocation = adjust.copy(editedLocation = value.take(60)))
         }
     }
 
-    /** 确认新位置：写回坐标（可选同步更新位置名称），退出调整模式并选中更新后的标点。 */
-    fun confirmAdjustLocation() {
+    /** 一键把针尖逆地理结果写成位置名称。 */
+    fun applyResolvedAddressToEditedLocation() {
+        _ui.update { state ->
+            val adjust = state.adjustingLocation ?: return@update state
+            val resolved = adjust.resolvedAddress.trim()
+            if (resolved.isEmpty()) {
+                state
+            } else {
+                state.copy(adjustingLocation = adjust.copy(editedLocation = resolved.take(60)))
+            }
+        }
+    }
+
+    /** 按输入框地址正向寻址：命中后镜头移到该点，由相机落定回调接手精确逆地理。 */
+    fun locateAdjustEditedAddress(context: Context) {
         val adjust = _ui.value.adjustingLocation ?: return
-        val resolvedAddress = adjust.resolvedAddress.trim()
+        val query = adjust.editedLocation.trim()
+        if (query.isEmpty()) {
+            _ui.update { it.copy(message = "请先输入要定位的地址") }
+            return
+        }
+        if (adjust.searchingAddress) return
+        val appContext = context.applicationContext
+        _ui.update { state ->
+            val current = state.adjustingLocation ?: return@update state
+            state.copy(adjustingLocation = current.copy(searchingAddress = true))
+        }
+        viewModelScope.launch {
+            val resolved = runCatching { addressGeocoder?.resolve(query) }.getOrNull()
+            if (resolved == null) {
+                _ui.update { state ->
+                    val current = state.adjustingLocation ?: return@update state
+                    state.copy(
+                        adjustingLocation = current.copy(searchingAddress = false),
+                        message = "未找到「$query」，可尝试补全区名或直接拖动地图选点",
+                    )
+                }
+                return@launch
+            }
+            _ui.update { state ->
+                val current = state.adjustingLocation ?: return@update state
+                state.copy(
+                    adjustingLocation = current.copy(
+                        latitude = resolved.latitude,
+                        longitude = resolved.longitude,
+                        searchingAddress = false,
+                        resolvingAddress = true,
+                    ),
+                )
+            }
+            _cameraMoveEvent.emit(MapCameraTarget(resolved.latitude, resolved.longitude, 17f))
+            // 相机落定回调通常会再触发一次；这里兜底，防止目标与当前中心相同而拿不到回调。
+            scheduleAdjustReverseGeocode(
+                appContext,
+                resolved.latitude,
+                resolved.longitude,
+                immediate = false,
+            )
+        }
+    }
+
+    /**
+     * 确认新位置：可传入点击确认瞬间相机的真实中心（[finalLat]/[finalLng]，防最后一帧微差）；
+     * 未传或无效时回落到调整状态坐标。位置名称仅在用户改过（非空且不同于原名）时写回，
+     * 未改地址就只更新坐标，避免无意义地覆盖记录名称。
+     */
+    fun confirmAdjustLocation(finalLat: Double? = null, finalLng: Double? = null) {
+        val adjust = _ui.value.adjustingLocation ?: return
+        val latitude: Double
+        val longitude: Double
+        if (finalLat != null && finalLng != null &&
+            MapPinFiltering.isValidCoordinate(finalLat, finalLng)
+        ) {
+            latitude = finalLat
+            longitude = finalLng
+        } else {
+            latitude = adjust.latitude
+            longitude = adjust.longitude
+        }
+        val edited = adjust.editedLocation.trim()
+        val locationChanged = edited.isNotEmpty() && edited != adjust.originalLocation
+        val restorePerspective = perspectiveBeforeAdjust
+        perspectiveBeforeAdjust = null
         // 写库前先挂聚焦请求：未定位记录刚绑上坐标、Room 流还没推回时，
         // 由 init 的 observeActiveRecords 收集到新标点后自动选中并居中。
         pendingFocusRecordId = adjust.recordId
         viewModelScope.launch {
-            if (adjust.updateAddressText && resolvedAddress.isNotBlank()) {
+            if (locationChanged) {
                 repository.updateRecordLocationAndCoordinates(
                     adjust.recordId,
-                    resolvedAddress,
-                    adjust.latitude,
-                    adjust.longitude,
+                    edited,
+                    latitude,
+                    longitude,
                 )
             } else {
                 repository.updateRecordCoordinates(
                     adjust.recordId,
-                    adjust.latitude,
-                    adjust.longitude,
+                    latitude,
+                    longitude,
                 )
             }
             _ui.update {
-                it.copy(adjustingLocation = null, message = "位置已更新")
+                it.copy(
+                    adjustingLocation = null,
+                    message = "位置已更新",
+                    perspective = restorePerspective ?: it.perspective,
+                )
             }
             val pin = _ui.value.allMarkers.firstOrNull { it.recordId == adjust.recordId }
             if (pin != null) {
@@ -497,7 +613,7 @@ class MapViewModel(
                     state.copy(selectedPin = pin, expandedClusterId = null).withDerived()
                 }
                 // 镜头保持在调整后的新位置（该记录的原坐标尚未随 Flow 推回，不能用旧 pin 坐标）。
-                _cameraMoveEvent.emit(MapCameraTarget(adjust.latitude, adjust.longitude, 17f))
+                _cameraMoveEvent.emit(MapCameraTarget(latitude, longitude, 17f))
             }
             // pin 仍为 null 时保留 pendingFocusRecordId，交给 observeActiveRecords 自动选中。
         }
@@ -506,7 +622,15 @@ class MapViewModel(
     fun cancelAdjustLocation() {
         adjustGeocodeJob?.cancel()
         adjustGeocodeJob = null
-        _ui.update { it.copy(adjustingLocation = null) }
+        adjustRequestSeq++
+        val restorePerspective = perspectiveBeforeAdjust
+        perspectiveBeforeAdjust = null
+        _ui.update {
+            it.copy(
+                adjustingLocation = null,
+                perspective = restorePerspective ?: it.perspective,
+            )
+        }
     }
 
     /** Long-press: keep the coordinates immediately, resolve a readable address asynchronously. */
@@ -612,6 +736,29 @@ class MapViewModel(
         geocodeJob?.cancel()
         geocodeJob = null
         _ui.update { it.copy(pickedPoint = null) }
+    }
+
+    /**
+     * 高德地图蓝点回调（与业务定位同源）：蓝点位置实时同步到 UI 的 myLocation，
+     * 供「距离」文案与「绑定到当前位置」使用。位移 <20m 视为抖动不重绘，避免蓝点漂移。
+     */
+    fun onNativeMyLocationChanged(latitude: Double, longitude: Double) {
+        if (!MapPinFiltering.isValidCoordinate(latitude, longitude)) return
+        if (latitude == 0.0 && longitude == 0.0) return
+        val current = _ui.value.myLocation
+        if (current != null &&
+            MapPinClustering.distanceMeters(
+                current.first,
+                current.second,
+                latitude,
+                longitude,
+            ) < NATIVE_LOCATION_MIN_METERS
+        ) {
+            return
+        }
+        _ui.update { it.copy(myLocation = latitude to longitude) }
+        // 同步锚点，让后续地址检索继续按最近位置做同城过滤与距离排序。
+        addressGeocoder?.updateCityHint(null, latitude, longitude)
     }
 
     /** One-shot locate used on map entry (silent) and by the "回到当前位置" control. */
@@ -786,7 +933,9 @@ class MapViewModel(
             runCatching {
                 com.amap.api.services.core.ServiceSettings.updatePrivacyShow(context, true, true)
                 com.amap.api.services.core.ServiceSettings.updatePrivacyAgree(context, true)
-                val client = Inputtips(context, InputtipsQuery(keyword, ""))
+                // 同城优先：使用 AddressGeocoder 持久化的当前城市，避免同名小区被匹配到外省。
+                val city = addressGeocoder?.currentCity().orEmpty()
+                val client = Inputtips(context, InputtipsQuery(keyword, city))
                 client.setInputtipsListener(Inputtips.InputtipsListener { tips, code ->
                         val value = if (code == AMapException.CODE_AMAP_SUCCESS) {
                             tips.orEmpty().mapNotNull { tip ->
@@ -871,6 +1020,8 @@ class MapViewModel(
         const val PLACE_SEARCH_TIMEOUT_MS = 6_000L
         const val MAX_PLACE_SUGGESTIONS = 6
         const val ADJUST_DEBOUNCE_MS = 250L
+        /** 蓝点位移阈值：小于 20m 的抖动不触发重绘与状态回流。 */
+        const val NATIVE_LOCATION_MIN_METERS = 20.0
         /** 未定位记录进入调整模式时的兜底中心（上海）。 */
         val DEFAULT_CENTER = 31.2304 to 121.4737
     }

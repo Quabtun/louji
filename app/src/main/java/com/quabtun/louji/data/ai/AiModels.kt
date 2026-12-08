@@ -1,5 +1,7 @@
 package com.quabtun.louji.data.ai
 
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.Gender
 import com.quabtun.louji.model.RecordDraft
 import com.quabtun.louji.model.TrustList
@@ -231,8 +233,8 @@ data class AiExtractedRecord(
     val phoneTail: String? = null,
     val gender: Gender? = null,
     val noStairs: TriState? = null,
-    val doorIntact: TriState? = null,
-    val canOpenFromAbove: TriState? = null,
+    val doorIntact: DoorStatus? = null,
+    val canOpenFromAbove: DoorOpenOption? = null,
     val willComeDown: TriState? = null,
     val trustList: TrustList? = null,
     val climbNote: String? = null,
@@ -253,8 +255,8 @@ data class AiExtractedRecord(
             phoneTail = phoneTail?.filter(Char::isDigit)?.takeLast(4).orEmpty(),
             gender = gender ?: Gender.UNKNOWN,
             noStairs = noStairs ?: TriState.NO,
-            doorIntact = doorIntact ?: TriState.UNKNOWN,
-            canOpenFromAbove = canOpenFromAbove ?: TriState.UNKNOWN,
+            doorIntact = doorIntact ?: DoorStatus.UNKNOWN,
+            canOpenFromAbove = canOpenFromAbove ?: DoorOpenOption.UNKNOWN,
             willComeDown = willComeDown ?: TriState.UNKNOWN,
             trustList = trustList ?: defaultTrustList,
             climbNote = climbNote?.trim()?.take(300).orEmpty(),

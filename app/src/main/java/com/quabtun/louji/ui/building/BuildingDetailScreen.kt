@@ -77,6 +77,8 @@ import com.quabtun.louji.R
 import com.quabtun.louji.data.db.BuildingProfileEntity
 import com.quabtun.louji.data.db.RecordWithAttachments
 import com.quabtun.louji.model.AccessTagPresets
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.ElevatorType
 import com.quabtun.louji.model.FloorMath
 import com.quabtun.louji.model.TriState
@@ -325,23 +327,27 @@ fun BuildingDetailScreen(
                         }
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (current.doorIntact != TriState.UNKNOWN) {
+                            if (current.doorIntact != DoorStatus.UNKNOWN) {
                                 SemanticPill(
                                     text = "门${current.doorIntact.doorLabel()}",
-                                    tone = if (current.doorIntact == TriState.NO) {
-                                        PillTone.DANGER
-                                    } else {
-                                        PillTone.PASS
+                                    tone = when (current.doorIntact) {
+                                        DoorStatus.DAMAGED -> PillTone.DANGER
+                                        DoorStatus.NO_DOOR -> PillTone.INFO
+                                        else -> PillTone.PASS
                                     },
                                 )
                             }
-                            if (current.canOpenFromAbove != TriState.UNKNOWN) {
+                            if (current.doorIntact == DoorStatus.INTACT &&
+                                current.canOpenFromAbove != DoorOpenOption.UNKNOWN
+                            ) {
                                 SemanticPill(
-                                    text = "上面${current.canOpenFromAbove.canOpenLabel()}",
-                                    tone = if (current.canOpenFromAbove == TriState.YES) {
-                                        PillTone.PASS
+                                    text = current.canOpenFromAbove.canOpenLabel(),
+                                    tone = if (current.canOpenFromAbove ==
+                                        DoorOpenOption.CANNOT_OPEN
+                                    ) {
+                                        PillTone.CLIMB
                                     } else {
-                                        PillTone.NEUTRAL
+                                        PillTone.PASS
                                     },
                                 )
                             }
@@ -673,30 +679,41 @@ private fun BuildingEditDialog(
                     },
                 )
                 Spacer(Modifier.height(10.dp))
-                Text("门是否完好", style = MaterialTheme.typography.labelMedium)
+                Text("门状态", style = MaterialTheme.typography.labelMedium)
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(TriState.YES to "完好", TriState.NO to "有问题", TriState.UNKNOWN to "未知")
-                        .forEach { (state, label) ->
-                            FilterChip(
-                                selected = door == state,
-                                onClick = { door = state },
-                                label = { Text(label) },
-                            )
-                        }
+                    listOf(
+                        DoorStatus.INTACT to "完好",
+                        DoorStatus.DAMAGED to "损坏",
+                        DoorStatus.NO_DOOR to "没有门",
+                    ).forEach { (state, label) ->
+                        FilterChip(
+                            selected = door == state,
+                            onClick = {
+                                door = state
+                                if (state != DoorStatus.INTACT) above = DoorOpenOption.UNKNOWN
+                            },
+                            label = { Text(label) },
+                        )
+                    }
                 }
-                Spacer(Modifier.height(10.dp))
-                Text("上面能否开门", style = MaterialTheme.typography.labelMedium)
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(TriState.YES to "能", TriState.NO to "不能", TriState.UNKNOWN to "未知")
-                        .forEach { (state, label) ->
+                if (door == DoorStatus.INTACT) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("开门情况", style = MaterialTheme.typography.labelMedium)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            DoorOpenOption.CAN_OPEN to "能开门",
+                            DoorOpenOption.CANNOT_OPEN to "不能开门",
+                            DoorOpenOption.COME_DOWN to "门好但下来拿",
+                        ).forEach { (state, label) ->
                             FilterChip(
                                 selected = above == state,
                                 onClick = { above = state },
                                 label = { Text(label) },
                             )
                         }
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(

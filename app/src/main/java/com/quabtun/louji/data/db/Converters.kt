@@ -3,6 +3,8 @@ package com.quabtun.louji.data.db
 import androidx.room.TypeConverter
 import com.quabtun.louji.model.AttachmentCategory
 import com.quabtun.louji.model.DeliveryMethod
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.ElevatorType
 import com.quabtun.louji.model.Gender
 import com.quabtun.louji.model.MediaType
@@ -19,6 +21,20 @@ class Converters {
     @TypeConverter
     fun stringToTriState(value: String): TriState =
         runCatching { TriState.valueOf(value) }.getOrDefault(TriState.UNKNOWN)
+
+    /** 门状态沿用 TEXT 列；历史库里的 YES/NO/UNKNOWN 无损映射到新枚举。 */
+    @TypeConverter
+    fun doorStatusToString(value: DoorStatus): String = value.name
+
+    @TypeConverter
+    fun stringToDoorStatus(value: String): DoorStatus = DoorStatus.fromStorage(value)
+
+    @TypeConverter
+    fun doorOpenOptionToString(value: DoorOpenOption): String = value.name
+
+    @TypeConverter
+    fun stringToDoorOpenOption(value: String): DoorOpenOption =
+        DoorOpenOption.fromStorage(value)
 
     @TypeConverter
     fun genderToString(value: Gender): String = value.name

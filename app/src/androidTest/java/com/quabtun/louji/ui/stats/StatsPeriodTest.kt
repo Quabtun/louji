@@ -8,6 +8,8 @@ import com.quabtun.louji.data.LocalMediaStore
 import com.quabtun.louji.data.RecordRepository
 import com.quabtun.louji.data.db.LouJiDatabase
 import com.quabtun.louji.data.db.RecordEntity
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.Gender
 import com.quabtun.louji.model.TriState
 import java.io.File
@@ -59,8 +61,8 @@ class StatsPeriodTest {
                     phoneTail = "",
                     floor = "7",
                     roomNo = "701",
-                    doorIntact = TriState.UNKNOWN,
-                    canOpenFromAbove = TriState.UNKNOWN,
+                    doorIntact = DoorStatus.UNKNOWN,
+                    canOpenFromAbove = DoorOpenOption.UNKNOWN,
                     noStairs = stairs,
                     willComeDown = TriState.UNKNOWN,
                     personalityTags = emptyList(),

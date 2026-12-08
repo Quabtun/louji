@@ -8,6 +8,8 @@ import com.quabtun.louji.data.db.AttachmentEntity
 import com.quabtun.louji.data.db.LouJiDatabase
 import com.quabtun.louji.data.db.RecordEntity
 import com.quabtun.louji.model.DateRangePresets
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.Gender
 import com.quabtun.louji.model.MediaType
 import com.quabtun.louji.model.TriState
@@ -327,8 +329,8 @@ class RecordDaoTest {
         phoneTail = "4821",
         floor = "7",
         roomNo = "301",
-        doorIntact = TriState.YES,
-        canOpenFromAbove = TriState.NO,
+        doorIntact = DoorStatus.INTACT,
+        canOpenFromAbove = DoorOpenOption.CANNOT_OPEN,
         noStairs = noStairs,
         willComeDown = willComeDown,
         personalityTags = listOf("好沟通"),

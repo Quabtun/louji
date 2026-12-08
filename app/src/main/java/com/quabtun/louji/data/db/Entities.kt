@@ -6,6 +6,8 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.quabtun.louji.model.AttachmentCategory
 import com.quabtun.louji.model.DeliveryMethod
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.ElevatorType
 import com.quabtun.louji.model.Gender
 import com.quabtun.louji.model.MediaType
@@ -29,8 +31,8 @@ data class RecordEntity(
     val phoneTail: String,
     val floor: String,
     val roomNo: String,
-    val doorIntact: TriState,
-    val canOpenFromAbove: TriState,
+    val doorIntact: DoorStatus,
+    val canOpenFromAbove: DoorOpenOption,
     val noStairs: TriState,
     val willComeDown: TriState,
     val personalityTags: List<String>,
@@ -87,8 +89,8 @@ data class BuildingProfileEntity(
     val location: String,
     val elevatorType: ElevatorType = ElevatorType.UNKNOWN,
     val accessCode: String = "",
-    val doorIntact: TriState = TriState.UNKNOWN,
-    val canOpenFromAbove: TriState = TriState.UNKNOWN,
+    val doorIntact: DoorStatus = DoorStatus.UNKNOWN,
+    val canOpenFromAbove: DoorOpenOption = DoorOpenOption.UNKNOWN,
     val lockerInfo: String = "",
     val accessTags: List<String> = emptyList(),
     val notes: String = "",

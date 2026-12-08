@@ -67,7 +67,7 @@ object ClipboardOrderParser {
         RegexOption.IGNORE_CASE,
     )
     private val addressKeyword = Regex(
-        """(小区|花园|公寓|大厦|苑|号楼|栋|单元|路|街|道|巷|广场|中心|城|村|里|居|府|庭|境|公馆|名邸|院|弄|幢|(?<!日)(?<!星)(?<!学)期|SOHO|A座|B座|C座|D座)""",
+        """(小区|花园|公寓|大厦|苑|号楼|栋|单元|路|街|道|巷|广场|中心|城|村|里|居|府|庭|境|公馆|名邸|院|弄|幢|工业园|科技园|产业园|园区|(?<!日)(?<!星)(?<!学)期|SOHO|A座|B座|C座|D座)""",
         RegexOption.IGNORE_CASE,
     )
     private val orderLabel = Regex(
@@ -98,10 +98,14 @@ object ClipboardOrderParser {
         """房\s*(?:号|间)\s*[:：]?\s*((?:[A-Za-z0-9]\s*){2,12})""",
         RegexOption.IGNORE_CASE,
     )
-    private val roomDashed = Regex("""(?<![\dA-Za-z])([A-Za-z]?\d{1,3}-\d{3,4})(?![\dA-Za-z])""")
-    private val roomSuffix = Regex("""(\d{3,4})\s*(?:室|号房)""")
+    private val roomDashed = Regex(
+        """(?<![\dA-Za-z支瓶包份个杯盒袋])([A-Za-z]?\d{1,3}-\d{3,4})(?![\dA-Za-z])""",
+    )
+    private val roomSuffix = Regex("""(?<![\dA-Za-z])([A-Za-z]?\d{2,4})\s*(?:室|号房|房)""")
     private val trailingRoomDigits = Regex("""(\d{3,4})\s*$""")
-    private val buildingMarker = Regex("""(栋|号楼|座|单元|层|楼)""")
+    private val buildingMarker = Regex(
+        """(栋|号楼|座|单元|层|楼|幢|号|工业园|科技园|园区|村|巷|弄)""",
+    )
     private val maleWords = Regex("""先生|男士|帅哥""")
     private val femaleWords = Regex("""女士|小姐|太太|美女""")
 
@@ -127,7 +131,7 @@ object ClipboardOrderParser {
         "尾\\s*号|手\\s*机|电\\s*话|楼\\s*层|房\\s*号|房\\s*间|订\\s*单|分\\s*机|备\\s*注" +
             "|查看地图|拨打电话|打电话|导航|联系顾客|联系商家|复制|呼叫" +
             "|先生|女士|小姐|1[3-9]\\d{9}|1[3-9][\\s*＊×•·]{2,}\\d{4}" +
-            "|\\d{3,4}\\s*(?:室|号房)",
+            "|(?<![\\dA-Za-z])[A-Za-z]?\\d{2,4}\\s*(?:室|号房|房)",
     )
 
     fun parse(raw: String): ParsedOrder {
@@ -135,14 +139,20 @@ object ClipboardOrderParser {
             .replace('\u00A0', ' ')
             .replace("\r\n", "\n")
         if (text.isBlank()) return ParsedOrder()
-        val lines = mergeLabelLines(text.lines().map { it.trim() }.filter { it.isNotEmpty() })
+        // 先裁掉骑手订单截图的上半屏地图与下半屏货品/操作栏，只保留订单卡核心区。
+        val cleaned = OrderScreenshotCleaner.clean(text)
+        val lines = mergeLabelLines(cleaned.coreLines)
         val normalized = lines.joinToString("\n")
+        val fullNormalized = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            .joinToString("\n")
         val address = splitAddress(parseRawLocation(lines))
         val room = parseRoom(normalized) ?: address.roomNo
         return ParsedOrder(
             location = address.location,
-            orderNo = parseOrderNo(normalized),
-            phoneTail = parsePhoneTail(normalized),
+            // 单号可来自全量文本（订单号常位于地址标签上方，被裁进地图区也无妨）。
+            orderNo = parseOrderNo(normalized) ?: parseOrderNo(fullNormalized),
+            // 尾号以核心区为准，核心区没有时才回退全量文本兜底。
+            phoneTail = parsePhoneTail(normalized) ?: parsePhoneTail(fullNormalized),
             phoneExt = parsePhoneExt(normalized),
             floor = parseFloor(normalized) ?: address.floor ?: deriveFloor(room),
             roomNo = room,
@@ -184,27 +194,76 @@ object ClipboardOrderParser {
         return noiseWords.any { trimmed == it || trimmed.startsWith(it) }
     }
 
+    /**
+     * 精准锁定顾客送货地址，避免地图碎片 / 取货商家抢占：
+     * 1) 显式地址标签；2) 紧贴尾号行上方 1–2 行；3) 评分选取最像完整地址的行。
+     */
     private fun parseRawLocation(lines: List<String>): String? {
+        // 优先级 1：显式地址标签行。
         lines.forEach { line ->
             addressLabel.find(line)?.groupValues?.getOrNull(1)?.let { value ->
                 cleanLocation(value)?.let { return it }
             }
         }
-        lines.forEach { line ->
-            if (line.length in 2..60 &&
-                addressKeyword.containsMatchIn(line) &&
-                !line.contains("订单") &&
-                !line.contains("尾号") &&
-                !phoneNumber.containsMatchIn(line) &&
-                !nonAddressLine.containsMatchIn(line) &&
-                !isNoiseLine(line)
-            ) {
-                // A merged OCR row may contain "小区3栋 … 房号2103" on one line; cleanLocation
-                // cuts at the room label, so excluding such rows here would lose the address.
-                cleanLocation(line)?.let { return it }
+
+        // 优先级 2：美团/饿了么骑手卡中，地址紧贴在「尾号」行正上方。
+        val tailIdx = lines.indexOfFirst {
+            phoneTail.containsMatchIn(it) || maskedPhone.containsMatchIn(it)
+        }
+        if (tailIdx >= 0) {
+            for (offset in 1..2) {
+                val candidate = lines.getOrNull(tailIdx - offset) ?: break
+                if (OrderScreenshotCleaner.isLikelyMerchantLine(candidate)) continue
+                cleanLocation(candidate)?.let { cleaned ->
+                    if (isLikelyAddressLine(cleaned)) return cleaned
+                }
             }
         }
-        return null
+
+        // 优先级 3：评分选取（跳过商家、非地址行与纯地图碎片）。
+        return lines
+            .asSequence()
+            .filter { it.length in 2..60 }
+            .filter { addressKeyword.containsMatchIn(it) }
+            .filter { !it.contains("订单") }
+            .filter { !nonAddressLine.containsMatchIn(it) }
+            .filter { !isNoiseLine(it) }
+            .filter { !OrderScreenshotCleaner.isLikelyMerchantLine(it) }
+            .filter { !isMapFragmentLine(it) }
+            .mapNotNull { cleanLocation(it) }
+            .maxByOrNull { scoreLocationLine(it) }
+    }
+
+    /** 具备「路/巷/小区主体 + 门牌/单元/房号」的完整地址行。 */
+    private fun isLikelyAddressLine(line: String): Boolean {
+        if (isMapFragmentLine(line)) return false
+        if (!addressKeyword.containsMatchIn(line)) return false
+        return true
+    }
+
+    private fun isMapFragmentLine(line: String): Boolean {
+        val value = line.trim()
+        if (Regex("""^\d+\s*(?:栋|号楼|座|单元|层|楼)$""").matches(value)) return true
+        if (Regex("""^\d+单元\d+层$""").matches(value)) return true
+        if (Regex("""^(?:[东南西北]{1,2})?门$""").matches(value)) return true
+        if (Regex("""^(?:骑行|步行|反馈|导航)$""").matches(value)) return true
+        if (Regex("""^\d{1,2}:\d{2}$""").matches(value)) return true
+        return false
+    }
+
+    /** 地址行评分：小区/道路主体权重最高，门牌与户室次之。 */
+    private fun scoreLocationLine(line: String): Int {
+        var score = 0
+        if (Regex("小区|花园|公寓|大厦|苑|广场|城|村|公馆|名邸|院|里|府|庭|境|SOHO")
+                .containsMatchIn(line)
+        ) {
+            score += 4
+        }
+        if (Regex("路|街|道|巷|弄|幢").containsMatchIn(line)) score += 3
+        if (Regex("单元|号楼|栋|座").containsMatchIn(line)) score += 1
+        if (Regex("""\d{2,4}\s*号""").containsMatchIn(line)) score += 2
+        if (Regex("""\d{3,4}\s*(?:室|房|号房)""").containsMatchIn(line)) score += 2
+        return score
     }
 
     private fun cleanLocation(raw: String): String? {
@@ -214,14 +273,39 @@ object ClipboardOrderParser {
         )
         // Semantic boundaries only: a double space is how OCR separates columns on the same row,
         // so cutting there would throw away a valid "小区 3栋" location.
-        val stop = locationStopLabel.find(value)
-        if (stop != null) value = value.substring(0, stop.range.first)
+        value = cutAtStopLabel(value)
         value = value
             .trim()
             .trimStart('：', ':', '#', '-', ' ')
             .trim('，', ',', '。', '；', ';', '·', '|')
             .replace(Regex("""\s{2,}"""), " ")
         return value.takeIf { it.length in 2..60 }
+    }
+
+    /**
+     * 在停止标签处截断；若命中点位于括号内（如「清风巷（12号一单元401房）」的 401房），
+     * 跳过该命中继续找括号之后的标签，避免把括号内容从中间截断。
+     */
+    private fun cutAtStopLabel(value: String): String {
+        var searchFrom = 0
+        while (true) {
+            val stop = locationStopLabel.find(value, searchFrom) ?: return value
+            val openBracket = maxOf(
+                value.lastIndexOf('（', stop.range.first),
+                value.lastIndexOf('(', stop.range.first),
+            )
+            val closeBracket = maxOf(
+                value.lastIndexOf('）', stop.range.first),
+                value.lastIndexOf(')', stop.range.first),
+            )
+            if (openBracket > closeBracket) {
+                val closing = value.indexOfAny(charArrayOf('）', ')'), openBracket + 1)
+                if (closing < 0) return value
+                searchFrom = closing + 1
+                continue
+            }
+            return value.substring(0, stop.range.first)
+        }
     }
 
     data class AddressParts(
@@ -231,26 +315,65 @@ object ClipboardOrderParser {
     )
 
     /**
-     * Splits a compound Chinese address: `阳光花园三期12栋2单元1804室` → building + 18F + 1804,
-     * `锦绣公寓B座7楼702` → building + 7F + 702, `老城小区3号楼B1-105` → building + B1 + B1-105.
+     * Splits a compound Chinese address: `某小区三期12栋2单元1804室` → building + 18F + 1804,
+     * `某公寓B座7楼702` → building + 7F + 702, `某某小区3号楼B1-105` → building + B1 + B1-105,
+     * `某巷（12号一单元401房）` → 某巷 12号一单元 + 4F + 401.
      */
     fun splitAddress(raw: String?): AddressParts {
         if (raw.isNullOrBlank()) return AddressParts()
-        var rest = raw.trim().trim('，', ',', '。', '；', ';')
+        // 清除行首距离前缀（488 m）与行尾 UI 按钮（导航），再处理括号门牌。
+        var rest = raw.trim()
+            .replace(Regex("""^\s*\d+(?:\.\d+)?\s*(?:m|M|米|km|KM|公里)\s+"""), "")
+            .replace(Regex("""\s+(?:导航|查看地图|拨打电话|联系顾客|复制)$"""), "")
+            .trim()
+            .trim('，', ',', '。', '；', ';')
         var room: String? = null
         var floor: String? = null
 
+        // 0) 括号内复合门牌：清风巷（12号一单元401房）/ 某小区(2栋602房)
+        val bracket = Regex("""[（(]([^（）()]*)[）)]""").find(rest)
+        if (bracket != null) {
+            val inner = bracket.groupValues[1].trim()
+            var remaining = inner
+            val innerRoom = roomSuffix.find(inner) ?: roomDashed.find(inner)
+            if (innerRoom != null) {
+                room = innerRoom.groupValues[1]
+                remaining = inner.removeRange(innerRoom.range).trim()
+                if (room.startsWith("B", ignoreCase = true) && room.contains('-')) {
+                    floor = room.substringBefore('-').uppercase()
+                }
+            } else {
+                // 括号内无「室/房」后缀的房号：如「（12号一单元401）」「（3楼318）」。
+                // 只吞掉末尾数字，保留前面的「12号一单元」，避免把单元后缀从中间截断。
+                val bareDigits = Regex("""(\d{3,4})\s*$""").find(inner)
+                if (bareDigits != null) {
+                    val prefix = inner.substring(0, bareDigits.range.first).trim()
+                    val afterUnit = Regex("""(?:号|单元|栋|座|层|楼)$""").containsMatchIn(prefix)
+                    if (afterUnit) {
+                        room = bareDigits.groupValues[1]
+                        remaining = prefix
+                    }
+                }
+            }
+            val replacement = remaining.trim()
+            rest = (rest.removeRange(bracket.range) + " " + replacement)
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+        }
+
         // 1) dashed room such as B1-105 / 2-301
-        val dashed = Regex("""([Bb]?\d{1,3}-\d{3,4})\s*$""").find(rest)
-        if (dashed != null) {
-            room = dashed.groupValues[1]
-            rest = rest.substring(0, dashed.range.first).trim()
-            if (room.startsWith("B", ignoreCase = true)) {
-                floor = room.substringBefore('-').uppercase()
+        if (room == null) {
+            val dashed = Regex("""([Bb]?\d{1,3}-\d{3,4})\s*$""").find(rest)
+            if (dashed != null) {
+                room = dashed.groupValues[1]
+                rest = rest.substring(0, dashed.range.first).trim()
+                if (room.startsWith("B", ignoreCase = true)) {
+                    floor = room.substringBefore('-').uppercase()
+                }
             }
         }
 
-        // 2) room with 室/号房 suffix
+        // 2) room with 室/号房/房 suffix
         if (room == null) {
             roomSuffix.find(rest)?.let { match ->
                 room = match.groupValues[1]
@@ -291,7 +414,11 @@ object ClipboardOrderParser {
         // 5) derive the floor from the leading digit of the room number (1804 → 1, 501 → 5)
         if (floor == null) floor = deriveFloorFromRoom(room)
 
-        val location = rest.takeIf { it.length in 1..60 }
+        val location = rest
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .trim('，', ',', '。', '；', ';', '（', '）', '(', ')')
+            .takeIf { it.length in 1..60 }
         return AddressParts(location = location, floor = floor, roomNo = room)
     }
 

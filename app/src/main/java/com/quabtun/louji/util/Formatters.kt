@@ -1,6 +1,8 @@
 package com.quabtun.louji.util
 
 import com.quabtun.louji.data.db.RecordWithAttachments
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.Gender
 import com.quabtun.louji.model.TriState
 import java.text.SimpleDateFormat
@@ -54,16 +56,18 @@ fun TriState.shortYesNo(unknown: String = "未知"): String = when (this) {
     TriState.UNKNOWN -> unknown
 }
 
-fun TriState.doorLabel(): String = when (this) {
-    TriState.YES -> "完好"
-    TriState.NO -> "有问题"
-    TriState.UNKNOWN -> "未知"
+fun DoorStatus.doorLabel(): String = when (this) {
+    DoorStatus.INTACT -> "完好"
+    DoorStatus.DAMAGED -> "损坏"
+    DoorStatus.NO_DOOR -> "没有门"
+    DoorStatus.UNKNOWN -> "未知"
 }
 
-fun TriState.canOpenLabel(): String = when (this) {
-    TriState.YES -> "能开"
-    TriState.NO -> "不能开"
-    TriState.UNKNOWN -> "未知"
+fun DoorOpenOption.canOpenLabel(): String = when (this) {
+    DoorOpenOption.CAN_OPEN -> "能开门"
+    DoorOpenOption.CANNOT_OPEN -> "不能开门"
+    DoorOpenOption.COME_DOWN -> "门好但下来拿"
+    DoorOpenOption.UNKNOWN -> "未知"
 }
 
 fun TriState.comeDownLabel(): String = when (this) {
@@ -88,7 +92,17 @@ fun RecordWithAttachments.shareText(): String {
         if (place != "未填") add("楼层/房号：$place")
         add("不用爬楼：${record.noStairs.shortYesNo(unknown = "否")}")
         if (record.climbNote.isNotBlank()) add("爬楼说明：${record.climbNote}")
-        add("门：${record.doorIntact.doorLabel()} · 上面能开门：${record.canOpenFromAbove.canOpenLabel()}")
+        if (record.doorIntact != DoorStatus.UNKNOWN) {
+            val doorLine = buildString {
+                append("门状态：${record.doorIntact.doorLabel()}")
+                if (record.doorIntact == DoorStatus.INTACT &&
+                    record.canOpenFromAbove != DoorOpenOption.UNKNOWN
+                ) {
+                    append(" · ${record.canOpenFromAbove.canOpenLabel()}")
+                }
+            }
+            add(doorLine)
+        }
         add("会下来拿：${record.willComeDown.comeDownLabel()}")
         if (note.isNotBlank()) add("备注：$note")
         if (attachments.isNotEmpty()) add("现场：${attachments.size} 个附件")

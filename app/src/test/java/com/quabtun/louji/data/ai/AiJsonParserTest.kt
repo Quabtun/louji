@@ -1,5 +1,7 @@
 package com.quabtun.louji.data.ai
 
+import com.quabtun.louji.model.DoorOpenOption
+import com.quabtun.louji.model.DoorStatus
 import com.quabtun.louji.model.Gender
 import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
@@ -81,8 +83,8 @@ class AiJsonParserTest {
             """.trimIndent(),
         )!!
         assertEquals(TriState.YES, result.noStairs)
-        assertEquals(TriState.NO, result.doorIntact)
-        assertEquals(TriState.YES, result.canOpenFromAbove)
+        assertEquals(DoorStatus.DAMAGED, result.doorIntact)
+        assertEquals(DoorOpenOption.CAN_OPEN, result.canOpenFromAbove)
         assertEquals(TriState.YES, result.willComeDown)
         assertEquals(TrustList.BLACKLIST, result.trustList)
         assertEquals(Gender.FEMALE, result.gender)
@@ -151,5 +153,109 @@ class AiJsonParserTest {
         assertNull(result.noStairs)
         assertNull(result.doorIntact)
         assertNull(result.phoneTail)
+    }
+
+    // ------------------------------------------------------------------
+    // enrichExtractedRecord：商家名纠偏 + 括号粘连房号拆解
+    // ------------------------------------------------------------------
+
+    private val riderRaw = """
+        某糕点店
+        488 m 清风巷（43号一单元401房） 导航
+        闵**** 尾号4624
+    """.trimIndent()
+
+    @Test
+    fun enrichCorrectsMerchantLocationFromLocalRules() {
+        // AI 误把取货商家店名当成顾客地址。
+        val enriched = enrichExtractedRecord(
+            AiExtractedRecord(location = "某糕点店"),
+            riderRaw,
+        )
+        assertEquals("清风巷 43号一单元", enriched.location)
+        assertEquals("401", enriched.roomNo)
+        assertEquals("4", enriched.floor)
+        assertEquals("4624", enriched.phoneTail)
+    }
+
+    @Test
+    fun enrichSplitsBracketAttachedRoomFromAiLocation() {
+        // AI 把「（43号一单元401房）」整段粘在 location 里。
+        val enriched = enrichExtractedRecord(
+            AiExtractedRecord(location = "清风巷（43号一单元401房）"),
+            riderRaw,
+        )
+        assertEquals("清风巷 43号一单元", enriched.location)
+        assertEquals("401", enriched.roomNo)
+        assertEquals("4", enriched.floor)
+    }
+
+    // ------------------------------------------------------------------
+    // 新版门状态 / 开门情况解析与旧值兼容
+    // ------------------------------------------------------------------
+
+    @Test
+    fun parsesNewDoorEnumsAndChineseSynonyms() {
+        val intact = AiJsonParser.parseExtractionResponse(
+            """{"doorIntact":"完好","canOpenFromAbove":"能开门"}""",
+        )!!
+        assertEquals(DoorStatus.INTACT, intact.doorIntact)
+        assertEquals(DoorOpenOption.CAN_OPEN, intact.canOpenFromAbove)
+
+        val damaged = AiJsonParser.parseExtractionResponse(
+            """{"doorIntact":"门损坏","canOpenFromAbove":"不能开门"}""",
+        )!!
+        assertEquals(DoorStatus.DAMAGED, damaged.doorIntact)
+        assertEquals(DoorOpenOption.CANNOT_OPEN, damaged.canOpenFromAbove)
+
+        val noDoor = AiJsonParser.parseExtractionResponse(
+            """{"doorIntact":"没有门","canOpenFromAbove":"门好但下来拿"}""",
+        )!!
+        assertEquals(DoorStatus.NO_DOOR, noDoor.doorIntact)
+        assertEquals(DoorOpenOption.COME_DOWN, noDoor.canOpenFromAbove)
+    }
+
+    @Test
+    fun doorEnumsStayCompatibleWithLegacyYesNo() {
+        val yes = AiJsonParser.parseExtractionResponse(
+            """{"doorIntact":"YES","canOpenFromAbove":"YES"}""",
+        )!!
+        assertEquals(DoorStatus.INTACT, yes.doorIntact)
+        assertEquals(DoorOpenOption.CAN_OPEN, yes.canOpenFromAbove)
+
+        val no = AiJsonParser.parseExtractionResponse(
+            """{"doorIntact":"NO","canOpenFromAbove":"NO"}""",
+        )!!
+        assertEquals(DoorStatus.DAMAGED, no.doorIntact)
+        assertEquals(DoorOpenOption.CANNOT_OPEN, no.canOpenFromAbove)
+    }
+
+    @Test
+    fun enrichClearsOpenOptionWhenDoorIsNotIntactAndLinksComeDown() {
+        val damaged = enrichExtractedRecord(
+            AiExtractedRecord(
+                location = "某小区",
+                doorIntact = DoorStatus.DAMAGED,
+                canOpenFromAbove = DoorOpenOption.CAN_OPEN,
+            ),
+            "某小区 3栋 801",
+        )
+        assertNull("门损坏时开门情况必须清空", damaged.canOpenFromAbove)
+
+        val comeDown = enrichExtractedRecord(
+            AiExtractedRecord(
+                location = "某小区",
+                doorIntact = DoorStatus.INTACT,
+                canOpenFromAbove = DoorOpenOption.COME_DOWN,
+            ),
+            "某小区 3栋 801",
+        )
+        assertEquals(TriState.YES, comeDown.willComeDown)
+
+        val noDoor = enrichExtractedRecord(
+            AiExtractedRecord(location = "某巷", doorIntact = null),
+            "某巷 12号 没有门 尾号 4821",
+        )
+        assertEquals(DoorStatus.NO_DOOR, noDoor.doorIntact)
     }
 }
