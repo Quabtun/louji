@@ -116,9 +116,10 @@ class OrderAutoSaveTest {
     @Test
     fun buildingProfileIsInheritedAndDirectElevatorMeansNoStairs() = runBlocking {
         val now = System.currentTimeMillis()
+        // 用老楼/街巷地址：v2.7.1 起现代小区不再继承旧楼栋门状态，门状态继承语义只在步行老楼成立。
         repository.saveBuilding(
             BuildingProfileEntity(
-                location = "江景苑 2 栋",
+                location = "某巷 3栋",
                 elevatorType = ElevatorType.DIRECT,
                 accessCode = "8899",
                 doorIntact = DoorStatus.INTACT,
@@ -127,7 +128,7 @@ class OrderAutoSaveTest {
                 updatedAt = now,
             ),
         )
-        val text = "订单号：D5566\n收货地址：江景苑 2 栋\n楼层：21层\n房号：2103"
+        val text = "订单号：D5566\n收货地址：某巷 3栋\n楼层：21层\n房号：2103"
 
         val saved = autoSaver.save(
             parsed = ClipboardOrderParser.parse(text),

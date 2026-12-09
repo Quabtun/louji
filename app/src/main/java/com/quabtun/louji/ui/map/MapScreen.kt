@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -1165,6 +1166,7 @@ private fun BoxScope.MapCanvas(
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
+            .imePadding()
             .padding(horizontal = 14.dp, vertical = 14.dp),
     ) {
         AnimatedVisibility(
@@ -1517,7 +1519,11 @@ private fun AdjustLocationCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shadowElevation = 10.dp,
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(
+            modifier = Modifier
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     painter = painterResource(R.drawable.ic_pin),
@@ -1788,7 +1794,7 @@ private fun SelectedPinCard(
                 if (pin.doorIntact != DoorStatus.UNKNOWN) {
                     SemanticPill(
                         text = when (pin.doorIntact) {
-                            DoorStatus.INTACT -> "完好"
+                            DoorStatus.INTACT -> "门完好"
                             DoorStatus.DAMAGED -> "门损坏"
                             DoorStatus.NO_DOOR -> "没有门"
                             DoorStatus.UNKNOWN -> "未知"
@@ -1796,7 +1802,8 @@ private fun SelectedPinCard(
                         tone = when (pin.doorIntact) {
                             DoorStatus.DAMAGED -> PillTone.DANGER
                             DoorStatus.NO_DOOR -> PillTone.INFO
-                            else -> PillTone.NEUTRAL
+                            DoorStatus.INTACT -> PillTone.PASS
+                            DoorStatus.UNKNOWN -> PillTone.NEUTRAL
                         },
                     )
                 }
@@ -1817,16 +1824,25 @@ private fun SelectedPinCard(
                         },
                     )
                 }
-                SemanticPill(
-                    text = if (pin.willComeDown == TriState.YES) {
-                        "会下楼"
-                    } else if (pin.willComeDown == TriState.NO) {
-                        "不会下楼"
-                    } else {
-                        "下楼未知"
-                    },
-                    tone = if (pin.willComeDown == TriState.YES) PillTone.PASS else PillTone.NEUTRAL,
-                )
+                // 门好但下来拿已隐含「会下楼」，避免同义绿标重复；UNKNOWN 不再显示噪点胶囊。
+                val doorComeDown = pin.doorIntact == DoorStatus.INTACT &&
+                    pin.canOpenFromAbove == DoorOpenOption.COME_DOWN
+                if (pin.willComeDown != TriState.UNKNOWN &&
+                    !(pin.willComeDown == TriState.YES && doorComeDown)
+                ) {
+                    SemanticPill(
+                        text = if (pin.willComeDown == TriState.YES) {
+                            "会下楼"
+                        } else {
+                            "不会下楼"
+                        },
+                        tone = if (pin.willComeDown == TriState.YES) {
+                            PillTone.PASS
+                        } else {
+                            PillTone.NEUTRAL
+                        },
+                    )
+                }
             }
             if (pin.remark.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))

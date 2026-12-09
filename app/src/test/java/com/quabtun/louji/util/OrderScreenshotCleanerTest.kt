@@ -100,4 +100,35 @@ class OrderScreenshotCleanerTest {
         // 纯整数可能是房号（4 位不会命中电量状态栏），不能被当作距离噪点删掉。
         assertTrue(OrderScreenshotCleaner.clean("1804\n某巷 12号").coreText.contains("1804"))
     }
+
+    @Test
+    fun mergedOverlayAndStatusNoiseAboveAddressLabelStillTriggersTrim() {
+        // v2.7.1 Medium #10：合并标注行/状态栏行也算「像截图」，地址标签上方有它们时必须裁掉。
+        val raw = """
+            18:37 9 KB/S 62
+            1栋 反馈
+            3号楼, |西北门
+            收货地址：某巷 12号一单元
+            尾号 4624
+        """.trimIndent()
+        val cleaned = OrderScreenshotCleaner.clean(raw)
+        assertTrue("合并标注/状态栏应触发裁剪", cleaned.trimmedMapNoise)
+        assertFalse(cleaned.coreText.contains("1栋 反馈"))
+        assertFalse(cleaned.coreText.contains("9 KB/S"))
+        assertTrue(cleaned.coreText.contains("某巷 12号一单元"))
+    }
+
+    @Test
+    fun fallbackPathAlsoDropsStatusAndDistanceNoise() {
+        // 无任何锚点、kept 为空走 fallback：状态栏与独立距离行同样不得残留。
+        val raw = """
+            5.72 5G
+            488 m
+            某巷 12号一单元
+        """.trimIndent()
+        val cleaned = OrderScreenshotCleaner.clean(raw)
+        assertFalse(cleaned.coreText.contains("5.72 5G"))
+        assertFalse(cleaned.coreText.contains("488 m"))
+        assertTrue(cleaned.coreText.contains("某巷 12号一单元"))
+    }
 }

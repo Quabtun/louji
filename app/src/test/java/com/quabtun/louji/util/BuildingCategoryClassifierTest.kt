@@ -63,4 +63,18 @@ class BuildingCategoryClassifierTest {
             BuildingCategoryClassifier.classify("临街铺面", floor = "", roomNo = ""),
         )
     }
+
+    @Test
+    fun oldCompoundWithoutFloorIsNeverTreatedAsModernCompound() {
+        // 「老小区 3栋」含「小区」后缀，但没有楼层；绝不能落到 RESIDENTIAL_COMPOUND。
+        assertEquals(
+            BuildingCategory.UNCLASSIFIED,
+            BuildingCategoryClassifier.classify("老小区 3栋", floor = "", roomNo = ""),
+        )
+        // 显式步梯词即使没楼层，也应按老楼展示爬楼与门状态。
+        assertEquals(
+            BuildingCategory.OLD_WALKUP_WITH_FLOOR,
+            BuildingCategoryClassifier.classify("步梯楼 2栋", floor = "", roomNo = ""),
+        )
+    }
 }

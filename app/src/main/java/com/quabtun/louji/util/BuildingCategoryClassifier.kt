@@ -43,10 +43,16 @@ object BuildingCategoryClassifier {
         val hasFloor = floor.trim().isNotEmpty() ||
             ClipboardOrderParser.deriveFloorFromRoom(roomNo) != null
 
-        // 优先级 1：显式老楼/步梯特征优先，防止「XX老小区」被「小区」后缀误判。
+        // 优先级 1：显式老楼/步梯特征优先，绝不落入现代小区分支。
         if (OLD_WALKUP_HINT.containsMatchIn(loc) || OLD_WALKUP_HINT.containsMatchIn(hint)) {
-            if (hasFloor || EXPLICIT_STAIRS.containsMatchIn(hint)) {
-                return BuildingCategory.OLD_WALKUP_WITH_FLOOR
+            return if (hasFloor ||
+                EXPLICIT_STAIRS.containsMatchIn(loc) ||
+                EXPLICIT_STAIRS.containsMatchIn(hint)
+            ) {
+                BuildingCategory.OLD_WALKUP_WITH_FLOOR
+            } else {
+                // 老楼但尚无楼层/显式步梯信息：暂不展开，也别当成现代小区。
+                BuildingCategory.UNCLASSIFIED
             }
         }
 

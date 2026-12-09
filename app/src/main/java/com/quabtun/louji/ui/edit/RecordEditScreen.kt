@@ -421,11 +421,10 @@ fun RecordEditScreen(
                     roomNo = ui.draft.roomNo,
                     extraHint = "${ui.draft.climbNote} ${ui.draft.remark}",
                 )
-                val hasExistingClimbOrDoorData = ui.isEditing && (
+                val hasExistingClimbOrDoorData =
                     ui.draft.doorIntact != DoorStatus.UNKNOWN ||
                         ui.draft.canOpenFromAbove != DoorOpenOption.UNKNOWN ||
                         ui.draft.climbNote.isNotBlank()
-                    )
                 val showClimbAndDoorCard = when {
                     buildingCategory == BuildingCategory.RESIDENTIAL_COMPOUND ->
                         ui.manualShowClimbDoor || hasExistingClimbOrDoorData
@@ -739,19 +738,17 @@ fun RecordEditScreen(
                                 maxLines = 3,
                                 shape = RoundedCornerShape(12.dp),
                             )
-                            // 小区手动展开后仍可再次收起，回到精简表单。
-                            if (ui.manualShowClimbDoor &&
-                                buildingCategory == BuildingCategory.RESIDENTIAL_COMPOUND
-                            ) {
+                            // 小区下无论手动展开还是因已填门状态而保持可见，都提供「收起并清除」。
+                            if (buildingCategory == BuildingCategory.RESIDENTIAL_COMPOUND) {
                                 TextButton(
-                                    onClick = viewModel::toggleManualClimbDoor,
+                                    onClick = viewModel::collapseClimbDoor,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("toggle_manual_climb_door"),
                                     contentPadding = PaddingValues(vertical = 2.dp),
                                 ) {
                                     Text(
-                                        text = "收起爬楼与门状态",
+                                        text = "收起并清除爬楼/门状态",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

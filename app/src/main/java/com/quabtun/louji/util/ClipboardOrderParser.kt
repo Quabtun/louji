@@ -254,7 +254,9 @@ object ClipboardOrderParser {
     /** 地址行评分：小区/道路主体权重最高，门牌与户室次之。 */
     private fun scoreLocationLine(line: String): Int {
         var score = 0
-        if (Regex("小区|花园|公寓|大厦|苑|广场|城|村|公馆|名邸|院|里|府|庭|境|SOHO")
+        // 与 addressKeyword 保持一致：园区类地址同样按强地址加权。
+        if (Regex("小区|花园|公寓|大厦|苑|广场|城|村|公馆|名邸|院|里|府|庭|境|SOHO" +
+                "|工业园|科技园|产业园|园区")
                 .containsMatchIn(line)
         ) {
             score += 4
@@ -321,9 +323,12 @@ object ClipboardOrderParser {
      */
     fun splitAddress(raw: String?): AddressParts {
         if (raw.isNullOrBlank()) return AddressParts()
-        // 清除行首距离前缀（488 m）与行尾 UI 按钮（导航），再处理括号门牌。
+        // 清除行首距离前缀（488 m / 488m某巷）与行尾 UI 按钮（导航），再处理括号门牌。
         var rest = raw.trim()
-            .replace(Regex("""^\s*\d+(?:\.\d+)?\s*(?:m|M|米|km|KM|公里)\s+"""), "")
+            .replace(
+                Regex("""^\s*\d+(?:\.\d+)?\s*(?:m|M|米|km|KM|公里)(?:\s+|(?=[\u4e00-\u9fa5]))"""),
+                "",
+            )
             .replace(Regex("""\s+(?:导航|查看地图|拨打电话|联系顾客|复制)$"""), "")
             .trim()
             .trim('，', ',', '。', '；', ';')
@@ -388,7 +393,8 @@ object ClipboardOrderParser {
             trailingRoomDigits.find(rest)?.let { match ->
                 val candidate = match.groupValues[1]
                 val value = candidate.toIntOrNull()
-                if (value != null && value in 101..9999) {
+                // 排除年份（2020..2035），避免把「2025」当成房号。
+                if (value != null && value in 101..9999 && value !in 2020..2035) {
                     room = candidate
                     rest = rest.substring(0, match.range.first).trim()
                 }

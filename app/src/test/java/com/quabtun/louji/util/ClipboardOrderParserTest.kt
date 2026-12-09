@@ -358,4 +358,38 @@ class ClipboardOrderParserTest {
         val bare = ClipboardOrderParser.parse("某工业园 3楼 318")
         assertEquals("318", bare.roomNo)
     }
+
+    @Test
+    fun distancePrefixWithoutSpaceIsStripped() {
+        // v2.7.1 Medium #10：无空格黏连的距离前缀也要清掉。
+        val a = ClipboardOrderParser.splitAddress("488m某巷 12号一单元")
+        assertEquals("某巷 12号一单元", a.location)
+
+        val b = ClipboardOrderParser.splitAddress("1.2公里某小区 3栋")
+        assertEquals("某小区 3栋", b.location)
+    }
+
+    @Test
+    fun yearIsNeverMistakenForRoom() {
+        // v2.7.1 Medium #10：末尾年份（2020..2035）不能当房号（留在 location 里无害）。
+        val a = ClipboardOrderParser.splitAddress("某小区 3栋 2025")
+        assertNull("年份不得被当成房号", a.roomNo)
+        assertTrue(a.location.orEmpty().contains("某小区 3栋"))
+
+        val b = ClipboardOrderParser.splitAddress("某小区 3栋 1804")
+        assertEquals("1804", b.roomNo)
+    }
+
+    @Test
+    fun industrialParkAddressScoresAsStrongLocation() {
+        // v2.7.1 Medium #10：园区类地址与 addressKeyword 一致，能胜出成为 location。
+        val parsed = ClipboardOrderParser.parse(
+            """
+            某科技园
+            某工业园 5栋 302
+            """.trimIndent(),
+        )
+        assertEquals("某工业园 5栋", parsed.location)
+        assertEquals("302", parsed.roomNo)
+    }
 }

@@ -61,6 +61,9 @@ class MapViewModel(
     private var syncJob: Job? = null
     private var adjustGeocodeJob: Job? = null
 
+    /** 按输入地址寻址的协程：取消/切换调整目标时立即终止，防止旧结果拉走相机。 */
+    private var adjustSearchJob: Job? = null
+
     /** 调整模式逆地理请求代际号：单调递增，只有最新一次的结果会被采纳。 */
     private var adjustRequestSeq: Long = 0L
 
@@ -364,6 +367,8 @@ class MapViewModel(
     /** 已定位标点进入调整模式：切 2D 防视差，镜头对准该点并立即逆地理编码。 */
     fun startAdjustingPin(context: Context, pin: MapRecordPin) {
         adjustGeocodeJob?.cancel()
+        adjustSearchJob?.cancel()
+        adjustSearchJob = null
         // 代际号递增：任何在途逆地理旧请求回来后都会被丢弃。
         adjustRequestSeq++
         perspectiveBeforeAdjust = _ui.value.perspective
@@ -399,6 +404,8 @@ class MapViewModel(
         fallbackCenter: Pair<Double, Double>?,
     ) {
         adjustGeocodeJob?.cancel()
+        adjustSearchJob?.cancel()
+        adjustSearchJob = null
         adjustRequestSeq++
         perspectiveBeforeAdjust = _ui.value.perspective
         val center = fallbackCenter?.takeIf {
@@ -520,13 +527,32 @@ class MapViewModel(
             return
         }
         if (adjust.searchingAddress) return
+        val targetRecordId = adjust.recordId
+        // 代际号：取消/切点/相机落定/再次寻址都会使其失效，旧寻址结果绝不拉走相机。
+        val seq = ++adjustRequestSeq
         val appContext = context.applicationContext
         _ui.update { state ->
             val current = state.adjustingLocation ?: return@update state
             state.copy(adjustingLocation = current.copy(searchingAddress = true))
         }
-        viewModelScope.launch {
+        adjustSearchJob?.cancel()
+        adjustSearchJob = viewModelScope.launch {
             val resolved = runCatching { addressGeocoder?.resolve(query) }.getOrNull()
+            val now = _ui.value.adjustingLocation
+            val stillRelevant = seq == adjustRequestSeq &&
+                now != null &&
+                now.recordId == targetRecordId &&
+                now.editedLocation.trim() == query
+            if (!stillRelevant) {
+                // 已取消/切点/改字：只复位 loading，绝不更新坐标、不发相机事件、不逆地理。
+                if (now != null && now.recordId == targetRecordId) {
+                    _ui.update { state ->
+                        val current = state.adjustingLocation ?: return@update state
+                        state.copy(adjustingLocation = current.copy(searchingAddress = false))
+                    }
+                }
+                return@launch
+            }
             if (resolved == null) {
                 _ui.update { state ->
                     val current = state.adjustingLocation ?: return@update state
@@ -565,6 +591,8 @@ class MapViewModel(
      * 未改地址就只更新坐标，避免无意义地覆盖记录名称。
      */
     fun confirmAdjustLocation(finalLat: Double? = null, finalLng: Double? = null) {
+        adjustSearchJob?.cancel()
+        adjustSearchJob = null
         val adjust = _ui.value.adjustingLocation ?: return
         val latitude: Double
         val longitude: Double
@@ -622,6 +650,8 @@ class MapViewModel(
     fun cancelAdjustLocation() {
         adjustGeocodeJob?.cancel()
         adjustGeocodeJob = null
+        adjustSearchJob?.cancel()
+        adjustSearchJob = null
         adjustRequestSeq++
         val restorePerspective = perspectiveBeforeAdjust
         perspectiveBeforeAdjust = null
@@ -900,6 +930,8 @@ class MapViewModel(
         searchJob?.cancel()
         syncJob?.cancel()
         adjustGeocodeJob?.cancel()
+        adjustSearchJob?.cancel()
+        adjustSearchJob = null
         super.onCleared()
     }
 

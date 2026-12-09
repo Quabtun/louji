@@ -24,7 +24,7 @@ object OrderScreenshotCleaner {
     /** 显式地址标签（只在“看起来像截图”时才据此截断，避免砍掉普通粘贴文本上方的备注）。 */
     private val ADDRESS_LABEL_ANCHOR = Regex("送货地址|收货地址|配送地址|顾客地址")
 
-    /** 尾号行（如「闵**** 尾号4624」）。 */
+    /** 尾号行（如「张**** 尾号4624」）。 */
     private val PHONE_TAIL_ANCHOR = Regex("尾\\s*号\\s*[:：]?\\s*\\d{4}")
 
     /** 行首距离前缀（如「488 m 」）。 */
@@ -100,7 +100,8 @@ object OrderScreenshotCleaner {
         if (anchorIdx >= 0) {
             val before = lines.subList(0, anchorIdx)
             val looksLikeScreenshot = before.any {
-                isMapFragment(it) || isLikelyMerchantLine(it) || isStatusLine(it)
+                isMapFragment(it) || isLikelyMerchantLine(it) || isStatusLine(it) ||
+                    isMapOverlayLine(it) || isStatusBarLine(it)
             }
             val isAddressLabel = ADDRESS_LABEL_ANCHOR.containsMatchIn(lines[anchorIdx])
             // 地址标签只在“上方确实像截图噪点”时截断，避免把普通粘贴文本上方的备注行砍掉。
@@ -150,7 +151,10 @@ object OrderScreenshotCleaner {
         // 裁剪后为空说明是纯短句或非常规文本：安全回退原非空行，绝不裁空。
         if (kept.isEmpty()) {
             val fallback = lines.map { cleanLine(it) }
-                .filter { it.isNotEmpty() && !isUiNoiseLine(it) && !isMapOverlayLine(it) }
+                .filter {
+                    it.isNotEmpty() && !isUiNoiseLine(it) && !isMapOverlayLine(it) &&
+                        !isStatusBarLine(it) && !isStandaloneDistanceLine(it)
+                }
                 .ifEmpty { lines }
             return CleanedOrderText(fallback.joinToString("\n"), fallback, trimmed)
         }

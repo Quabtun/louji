@@ -11,6 +11,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -99,7 +101,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun BuildingDetailScreen(
     viewModel: BuildingViewModel,
@@ -329,7 +331,12 @@ fun BuildingDetailScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (current.doorIntact != DoorStatus.UNKNOWN) {
                                 SemanticPill(
-                                    text = "门${current.doorIntact.doorLabel()}",
+                                    text = when (current.doorIntact) {
+                                        DoorStatus.INTACT -> "门完好"
+                                        DoorStatus.DAMAGED -> "门损坏"
+                                        DoorStatus.NO_DOOR -> "没有门"
+                                        DoorStatus.UNKNOWN -> "未知"
+                                    },
                                     tone = when (current.doorIntact) {
                                         DoorStatus.DAMAGED -> PillTone.DANGER
                                         DoorStatus.NO_DOOR -> PillTone.INFO
@@ -631,6 +638,7 @@ private fun HouseholdRow(item: RecordWithAttachments, onClick: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BuildingEditDialog(
     profile: BuildingProfileEntity,
@@ -681,7 +689,10 @@ private fun BuildingEditDialog(
                 Spacer(Modifier.height(10.dp))
                 Text("门状态", style = MaterialTheme.typography.labelMedium)
                 Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     listOf(
                         DoorStatus.INTACT to "完好",
                         DoorStatus.DAMAGED to "损坏",
@@ -701,7 +712,10 @@ private fun BuildingEditDialog(
                     Spacer(Modifier.height(10.dp))
                     Text("开门情况", style = MaterialTheme.typography.labelMedium)
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         listOf(
                             DoorOpenOption.CAN_OPEN to "能开门",
                             DoorOpenOption.CANNOT_OPEN to "不能开门",

@@ -219,6 +219,11 @@ class LocalPrivacyRedactorTest {
             "3-501",
             "清风巷43号一单元401房",
             "阳光花园3栋1804室",
+            // v2.7.1：短横线房号、字母房号、裸尾房号都必须拦截。
+            "阳光花园 2-301",
+            "锦绣公寓 B1-105",
+            "阳光花园 A502",
+            "清风巷 43号 401",
         ).forEach {
             assertTrue("隐私应拦截：$it", LocalPrivacyRedactor.shouldBlockExternalMapSearch(it))
         }

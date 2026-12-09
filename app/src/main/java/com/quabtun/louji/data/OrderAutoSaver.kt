@@ -105,6 +105,25 @@ class OrderAutoSaver(
         } else {
             null
         }
+        // 门状态一致性收口：AI 优先；现代小区不继承旧楼栋门状态；门非完好则开门情况清空。
+        val resolvedDoor: DoorStatus = aiExtracted?.doorIntact
+            ?: if (buildingCategory == BuildingCategory.RESIDENTIAL_COMPOUND) {
+                DoorStatus.UNKNOWN
+            } else {
+                building?.doorIntact ?: DoorStatus.UNKNOWN
+            }
+        val resolvedOpen: DoorOpenOption = if (resolvedDoor == DoorStatus.INTACT) {
+            aiExtracted?.canOpenFromAbove
+                ?: building?.canOpenFromAbove
+                ?: DoorOpenOption.UNKNOWN
+        } else {
+            DoorOpenOption.UNKNOWN
+        }
+        val resolvedComeDown = aiExtracted?.willComeDown ?: when {
+            resolvedOpen == DoorOpenOption.COME_DOWN -> TriState.YES
+            parsed.deliveryMethod == DeliveryMethod.COME_DOWN -> TriState.YES
+            else -> TriState.UNKNOWN
+        }
         val draft = RecordDraft(
             location = location,
             orderNo = parsed.orderNo.orEmpty().trim(),
@@ -113,18 +132,10 @@ class OrderAutoSaver(
                 ?: parsed.phoneTail.orEmpty().trim(),
             floor = floor,
             roomNo = roomNo,
-            doorIntact = aiExtracted?.doorIntact ?: building?.doorIntact ?: DoorStatus.UNKNOWN,
-            canOpenFromAbove = aiExtracted?.canOpenFromAbove
-                ?: building?.canOpenFromAbove
-                ?: DoorOpenOption.UNKNOWN,
+            doorIntact = resolvedDoor,
+            canOpenFromAbove = resolvedOpen,
             noStairs = noStairs,
-            willComeDown = aiExtracted?.willComeDown ?: if (
-                parsed.deliveryMethod == DeliveryMethod.COME_DOWN
-            ) {
-                TriState.YES
-            } else {
-                TriState.UNKNOWN
-            },
+            willComeDown = resolvedComeDown,
             remark = aiExtracted?.remark?.trim()?.take(300)
                 ?: parsed.remarkHint.orEmpty().trim().ifBlank {
                     // 订单文本没有处理提示时，带出楼栋档案的固定入口提示。

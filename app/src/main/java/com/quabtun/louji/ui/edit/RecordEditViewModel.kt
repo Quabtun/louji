@@ -319,35 +319,88 @@ class RecordEditViewModel(
 
     fun setGender(value: Gender) = updateDraft { copy(gender = value) }
 
+    /** `willComeDown` 是否由「门好但下来拿」自动联动；用户手选或切换后应可逆回退。 */
+    private var willComeDownAutoSynced = false
+
+    fun setWillComeDown(value: TriState) {
+        // 用户手选优先级最高，解除自动联动。
+        willComeDownAutoSynced = false
+        updateDraft { copy(willComeDown = value) }
+    }
+
     /** 门状态：切到损坏/没有门时，开门情况立即失效，避免旧子选项残留。 */
-    fun setDoorIntact(value: DoorStatus) = updateDraft {
-        copy(
-            doorIntact = value,
-            canOpenFromAbove = if (value == DoorStatus.INTACT) {
-                canOpenFromAbove
-            } else {
-                DoorOpenOption.UNKNOWN
-            },
-        )
+    fun setDoorIntact(value: DoorStatus) {
+        _ui.update { state ->
+            val prevOpen = state.draft.canOpenFromAbove
+            val revertComeDown = value != DoorStatus.INTACT &&
+                prevOpen == DoorOpenOption.COME_DOWN &&
+                willComeDownAutoSynced
+            if (revertComeDown) willComeDownAutoSynced = false
+            state.copy(
+                draft = state.draft.copy(
+                    doorIntact = value,
+                    canOpenFromAbove = if (value == DoorStatus.INTACT) {
+                        prevOpen
+                    } else {
+                        DoorOpenOption.UNKNOWN
+                    },
+                    willComeDown = if (revertComeDown) {
+                        TriState.UNKNOWN
+                    } else {
+                        state.draft.willComeDown
+                    },
+                ),
+            )
+        }
     }
 
-    /** 开门情况：选「门好但下来拿」时同步为会下楼。 */
-    fun setCanOpenFromAbove(value: DoorOpenOption) = updateDraft {
-        copy(
-            canOpenFromAbove = value,
-            willComeDown = if (value == DoorOpenOption.COME_DOWN) {
-                TriState.YES
-            } else {
-                willComeDown
-            },
-        )
+    /** 开门情况：选「门好但下来拿」联动会下楼；改选其他项时自动回退该联动。 */
+    fun setCanOpenFromAbove(value: DoorOpenOption) {
+        _ui.update { state ->
+            var willComeDown = state.draft.willComeDown
+            if (value == DoorOpenOption.COME_DOWN) {
+                if (willComeDown != TriState.YES) {
+                    willComeDown = TriState.YES
+                    willComeDownAutoSynced = true
+                }
+            } else if (willComeDownAutoSynced) {
+                willComeDown = TriState.UNKNOWN
+                willComeDownAutoSynced = false
+            }
+            state.copy(
+                draft = state.draft.copy(
+                    canOpenFromAbove = value,
+                    willComeDown = willComeDown,
+                ),
+            )
+        }
     }
 
+    /** 展开「爬楼与门状态」（老楼特例入口）。 */
     fun toggleManualClimbDoor() = _ui.update {
         it.copy(manualShowClimbDoor = !it.manualShowClimbDoor)
     }
 
-    fun setWillComeDown(value: TriState) = updateDraft { copy(willComeDown = value) }
+    /**
+     * 收起爬楼与门状态：新建单在小区下收起时清空未保存的门状态/开门情况/爬楼说明，
+     * 避免脏数据被隐藏后静默入库（编辑历史记录不自动清空，交由用户显式修改）。
+     */
+    fun collapseClimbDoor() {
+        _ui.update { state ->
+            state.copy(
+                manualShowClimbDoor = false,
+                draft = if (!state.isEditing) {
+                    state.draft.copy(
+                        doorIntact = DoorStatus.UNKNOWN,
+                        canOpenFromAbove = DoorOpenOption.UNKNOWN,
+                        climbNote = "",
+                    )
+                } else {
+                    state.draft
+                },
+            )
+        }
+    }
 
     /** Manual text edits keep a valid cached coordinate unless the rider clears the place. */
     fun setLocation(value: String) = _ui.update { state ->

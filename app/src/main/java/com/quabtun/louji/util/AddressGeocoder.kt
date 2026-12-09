@@ -339,7 +339,7 @@ class AddressGeocoder(context: Context) {
 
     /**
      * 逆地理命名优先级：针尖所在 AOI（≤60m）→ 35m 内最近有效 POI（过滤停车场/出入口/公厕等）
-     * → 街道+门牌号 → formatAddress 去掉省/市/区前缀。保证显示的是「清风巷43号」这类真实门牌，
+     * → 街道+门牌号 → formatAddress 去掉省/市/区前缀。保证显示的是「XX巷43号」这类真实门牌，
      * 而不是宽泛的街道中心名。
      */
     private fun pickReverseLabel(address: RegeocodeAddress?): String? {
@@ -431,7 +431,7 @@ class AddressGeocoder(context: Context) {
      * 豁免：原地址本身明确写了其他省/市名（如「北京市朝阳区…」），说明用户就是要查异地地址。
      */
     private fun isWithinReasonableRange(resolved: ResolvedLocation, query: String): Boolean {
-        if (declaresOtherRegion(query)) return true
+        if (declaresOtherRegion(query, cachedCity)) return true
         val anchorLat = anchorLat ?: return true
         val anchorLng = anchorLng ?: return true
         return distanceMeters(
@@ -440,23 +440,6 @@ class AddressGeocoder(context: Context) {
             resolved.latitude,
             resolved.longitude,
         ) <= MAX_ANCHOR_DISTANCE_METERS
-    }
-
-    /** 地址里是否明确写了「非本机城市」的省/市名；市场/超市/城市等词不算行政区。 */
-    private fun declaresOtherRegion(query: String): Boolean {
-        val city = cachedCity?.removeSuffix("市").orEmpty()
-        var index = 0
-        while (index < query.length) {
-            val match = REGION_PATTERN.find(query, index) ?: return false
-            index = match.range.last + 1
-            val region = match.value
-            // 「平沙市场」里的「平沙市」不是行政区名。
-            val next = query.getOrNull(index)
-            if (next != null && next in REGION_NOISE_NEXT) continue
-            if (city.isNotEmpty() && region.contains(city)) continue
-            return true
-        }
-        return false
     }
 
     private fun ResolvedLocation.withCity(fallback: String?): ResolvedLocation =
@@ -474,7 +457,7 @@ class AddressGeocoder(context: Context) {
         return 2 * 6_371_000.0 * asin(sqrt(a.coerceIn(0.0, 1.0)))
     }
 
-    private companion object {
+    internal companion object {
         const val PREF_NAME = "louji_geo_city_hint"
         const val KEY_CITY = "city"
         const val KEY_ANCHOR_LAT = "anchor_lat"
@@ -496,8 +479,35 @@ class AddressGeocoder(context: Context) {
         /** 省/市行政区名（2–7 个汉字 + 行政后缀）。 */
         val REGION_PATTERN = Regex("""[\u4e00-\u9fa5]{2,7}(?:省|市)""")
 
-        /** 「XX市」后紧跟这些字时是市场/超市等普通词，不是行政区。 */
-        const val REGION_NOISE_NEXT = "场超门夜菜上股楼车民面"
+        /** 以「X市」结尾但不是行政区的普通词：城市/都市/夜市/菜市/超市等。 */
+        val NON_ADMIN_REGION_SUFFIX = Regex(
+            """(?:城市|都市|夜市|早市|菜市|超市|集市|闹市|黑市|股市|楼市|车市|门市|""" +
+                """花市|鱼市|旧市|老市|新市)$""",
+        )
+
+        /** 「XX市/XX省」后紧跟这些字时是市政/市民/省心/省政府等普通词，不是行政区。 */
+        const val REGION_NOISE_NEXT = "场超门夜菜上股楼车民面政区中府心事钱力时院馆"
+
+        /**
+         * 判断地址里是否明确写了「非本机城市」的省/市名；市场/超市/市政/市中心等普通词不算行政区。
+         * 纯函数（currentCity 外部传入），可直接 JVM 单测。
+         */
+        internal fun declaresOtherRegion(query: String, currentCity: String?): Boolean {
+            val city = currentCity?.removeSuffix("市")?.trim().orEmpty()
+            var index = 0
+            while (index < query.length) {
+                val match = REGION_PATTERN.find(query, index) ?: return false
+                index = match.range.last + 1
+                val region = match.value
+                // 「某市场」里的「某市」不是行政区名。
+                if (NON_ADMIN_REGION_SUFFIX.containsMatchIn(region)) continue
+                val next = query.getOrNull(index)
+                if (next != null && next in REGION_NOISE_NEXT) continue
+                if (city.isNotEmpty() && region.contains(city)) continue
+                return true
+            }
+            return false
+        }
 
         /** 无意义 POI：停车场/出入口/公厕/ATM/快递柜/充电桩/菜鸟驿站等。 */
         val POI_NOISE = Regex(
