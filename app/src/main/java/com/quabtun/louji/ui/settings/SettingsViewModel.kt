@@ -65,6 +65,10 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     private var aiTestJob: Job? = null
     private var aiIngestJob: Job? = null
 
+    /** 工作区域「从当前定位自动识别」的进行中状态。 */
+    private val _workRegionDetecting = MutableStateFlow(false)
+    val workRegionDetecting: StateFlow<Boolean> = _workRegionDetecting.asStateFlow()
+
     /** Running export/import, so the progress sheet can offer cancel. */
     private var backupJob: Job? = null
 
@@ -107,6 +111,56 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setAutoSaveOrders(enabled: Boolean) {
         viewModelScope.launch { container.settings.setAutoSaveOrders(enabled) }
+    }
+
+    /** 保存工作城市/区县：DataStore 与 AddressGeocoder（落盘）双写，冷启动立即生效。 */
+    fun setWorkRegion(city: String, district: String) {
+        container.addressGeocoder.setWorkRegion(city, district)
+        viewModelScope.launch { container.settings.setWorkRegion(city, district) }
+    }
+
+    /**
+     * 从当前定位自动识别 (city, district) 并回填弹窗输入框；不直接保存，交给用户确认。
+     */
+    fun detectWorkRegionFromLocation(
+        context: android.content.Context,
+        onResult: (city: String?, district: String?, error: String?) -> Unit,
+    ) {
+        if (_workRegionDetecting.value) return
+        if (!com.quabtun.louji.util.LocationHelper.hasPermission(context)) {
+            onResult(null, null, "没有定位权限，请先允许定位")
+            return
+        }
+        _workRegionDetecting.value = true
+        viewModelScope.launch {
+            try {
+                val location = runCatching {
+                    com.quabtun.louji.util.LocationHelper.currentPlace(context.applicationContext)
+                }.getOrNull()
+                val coordinates = when (location) {
+                    is com.quabtun.louji.util.LocationHelper.Result.Success ->
+                        location.latitude to location.longitude
+                    is com.quabtun.louji.util.LocationHelper.Result.CoordinatesOnly ->
+                        location.latitude to location.longitude
+                    else -> null
+                }
+                if (coordinates == null) {
+                    onResult(null, null, "未能获取当前位置，请手动填写")
+                    return@launch
+                }
+                val (city, district) = container.addressGeocoder.reverseGeocodeRegion(
+                    coordinates.first,
+                    coordinates.second,
+                )
+                if (city.isNullOrBlank() && district.isNullOrBlank()) {
+                    onResult(null, null, "未能识别所在城市，请手动填写")
+                } else {
+                    onResult(city, district, null)
+                }
+            } finally {
+                _workRegionDetecting.value = false
+            }
+        }
     }
 
     fun setShowInsightsTab(enabled: Boolean) {

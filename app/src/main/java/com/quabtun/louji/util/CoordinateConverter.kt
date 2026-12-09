@@ -37,6 +37,23 @@ object CoordinateConverter {
         return (latitude + dLat) to (longitude + dLng)
     }
 
+    /** GCJ-02 → WGS-84；用 3 次迭代逼近，精度 < 0.5 米（系统 Geocoder 只接受 WGS-84）。 */
+    fun gcj02ToWgs84(latitude: Double, longitude: Double): Pair<Double, Double> {
+        if (latitude.isNaN() || longitude.isNaN() ||
+            !isInChinaMainland(latitude, longitude)
+        ) {
+            return latitude to longitude
+        }
+        var wgsLat = latitude
+        var wgsLng = longitude
+        repeat(3) {
+            val (gLat, gLng) = wgs84ToGcj02(wgsLat, wgsLng)
+            wgsLat += latitude - gLat
+            wgsLng += longitude - gLng
+        }
+        return wgsLat to wgsLng
+    }
+
     /**
      * 生成有序候选查询列表（去重、保序）：
      * 1) 括号平整版（`清风巷（43号一单元）` → `清风巷 43号一单元`），空括号直接丢弃；

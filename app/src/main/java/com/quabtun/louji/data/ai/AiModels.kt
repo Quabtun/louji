@@ -239,6 +239,8 @@ data class AiExtractedRecord(
     val trustList: TrustList? = null,
     val climbNote: String? = null,
     val remark: String? = null,
+    /** 小地图周边公开地标（只用于地图交叉校验，不写数据库）。 */
+    val mapLandmarks: List<String> = emptyList(),
 ) {
     /**
      * Maps the model output into the app draft. The floor follows the room number when the model

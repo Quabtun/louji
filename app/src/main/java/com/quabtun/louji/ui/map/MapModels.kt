@@ -109,14 +109,111 @@ data class MapAdjustLocationState(
     val originalLocation: String,
     val latitude: Double,
     val longitude: Double,
-    /** 针尖位置的逆地理结果（只读展示，可一键「采用此地址」写入 [editedLocation]）。 */
+    /** 针尖主逆地理地址。 */
     val resolvedAddress: String = "",
-    /** 用户可编辑的位置名称；确认时随坐标一起写回记录。 */
+    /** 针尖周边多个可选地名（按距离优先、已去重），供用户点选。 */
+    val candidateAddresses: List<String> = emptyList(),
+    /** 当前位置名称输入框文本；拖动地图时默认随针尖主地址实时更新，也可手动编辑或点选候选。 */
     val editedLocation: String = originalLocation,
+    /** 用户手动输入/点选候选后锁定；下一次拖动地图自动解除，恢复随针尖实时更新。 */
+    val manualTextLocked: Boolean = false,
+    /** 底部调整卡片是否缩小为单行极简模式（释放地图视野方便拖动）。 */
+    val collapsed: Boolean = false,
     val resolvingAddress: Boolean = false,
     /** 正在按 [editedLocation] 正向寻址。 */
     val searchingAddress: Boolean = false,
     val isDragging: Boolean = false,
+)
+
+/**
+ * 拖动调整模式针尖锚点的像素位置。
+ *
+ * 主公式按规格：`(topBarHeightPx + (canvasHeightPx - adjustCardHeightPx)) / 2`（画布内相对 Y），
+ * 其中 `topBarHeightPx` 是顶部胶囊在画布内的底边偏移、`adjustCardHeightPx` 是卡片实测高度。
+ *
+ * 由于卡片外层还有 padding（不紧贴画布底部），该公式需要减去「卡片下方留白」的一半才能与
+ * 实际渲染位置重合：`cardBottomGapPx = canvasHeight - 卡片顶(画布内) - 卡片高度`。
+ * 纯函数，保证「画在哪里」「setPointToCenter 传什么」「确认时反投影哪个像素」用同一份计算。
+ */
+object MapAdjustGeometry {
+
+    /** 卡片下方留白（画布坐标）。 */
+    fun cardBottomGapPx(
+        canvasTopPx: Int,
+        canvasHeightPx: Int,
+        adjustCardTopPx: Int,
+        adjustCardHeightPx: Int,
+    ): Int {
+        if (canvasHeightPx <= 0 || adjustCardTopPx <= 0 || adjustCardHeightPx <= 0) return 0
+        return (canvasHeightPx - (adjustCardTopPx - canvasTopPx) - adjustCardHeightPx)
+            .coerceAtLeast(0)
+    }
+
+    /**
+     * 净空中心（屏幕绝对像素）。
+     * 规格公式 `(topBarHeightPx + (canvasHeightPx - adjustCardHeightPx)) / 2` 得画布内相对 Y，
+     * 加画布绝对偏移、减去卡片下方留白的一半，即为针尖与相机中心的共同锚点。
+     */
+    fun visibleCenterY(
+        canvasTopPx: Int,
+        canvasHeightPx: Int,
+        topBarHeightPx: Int,
+        adjustCardHeightPx: Int,
+        cardBottomGapPx: Int = 0,
+    ): Int {
+        if (canvasHeightPx <= 0) return 0
+        if (topBarHeightPx <= 0 || adjustCardHeightPx <= 0) {
+            return canvasTopPx + canvasHeightPx / 2
+        }
+        val specRelative = (topBarHeightPx + (canvasHeightPx - adjustCardHeightPx)) / 2
+        return (canvasTopPx + specRelative - cardBottomGapPx / 2)
+            .coerceIn(canvasTopPx, canvasTopPx + canvasHeightPx)
+    }
+
+    /** 针尖相对画布的 Y（用于 Compose offset）。 */
+    fun pinOffsetY(visibleCenterY: Int, canvasTopPx: Int): Int = visibleCenterY - canvasTopPx
+}
+
+/**
+ * 逆地理结果落到调整状态上的决策（纯函数，可 JVM 单测）：
+ * - 未手动锁定（用户正在拖动）时，位置名称自动跟随针尖主地址；
+ * - 用户已手动输入/点选候选则保持不变，直到下次拖动解锁。
+ */
+fun MapAdjustLocationState.applyReverseResult(
+    primaryAddress: String,
+    candidates: List<String>,
+): MapAdjustLocationState {
+    val primary = primaryAddress.trim()
+    return copy(
+        resolvedAddress = primary,
+        candidateAddresses = candidates.distinct(),
+        resolvingAddress = false,
+        editedLocation = if (!manualTextLocked && primary.isNotEmpty()) {
+            primary.take(60)
+        } else {
+            editedLocation
+        },
+    )
+}
+
+/**
+ * 进入拖动调整模式时的初始状态（VM 的 `startAdjustingPin` / `startAdjustingUnlocated` 共用）：
+ * 先展示原记录名并锁定，避免异步逆地理一回来就把用户熟悉的名称替换掉；
+ * 用户一拖动地图，`onAdjustCameraMoving` 会解除锁定并让名称跟随针尖实时更新。
+ */
+fun newAdjustLocationState(
+    recordId: Long,
+    originalLocation: String,
+    latitude: Double,
+    longitude: Double,
+): MapAdjustLocationState = MapAdjustLocationState(
+    recordId = recordId,
+    originalLocation = originalLocation,
+    latitude = latitude,
+    longitude = longitude,
+    editedLocation = originalLocation,
+    manualTextLocked = true,
+    resolvingAddress = true,
 )
 
 data class MapUiState(

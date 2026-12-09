@@ -101,7 +101,12 @@ class OrderAutoSaver(
         val resolved = if (reusable == null &&
             location.isNotBlank() && location != UNKNOWN_LOCATION
         ) {
-            runCatching { addressGeocoder?.resolve(location) }.getOrNull()
+            runCatching {
+                addressGeocoder?.resolve(
+                    location,
+                    referenceLandmarks = aiExtracted?.mapLandmarks.orEmpty(),
+                )
+            }.getOrNull()
         } else {
             null
         }

@@ -131,4 +131,22 @@ class OrderScreenshotCleanerTest {
         assertFalse(cleaned.coreText.contains("488 m"))
         assertTrue(cleaned.coreText.contains("某巷 12号一单元"))
     }
+
+    @Test
+    fun splitDistanceResidueIsStripped() {
+        // v2.7.2：OCR 把距离拆到主地址中间（488某巷 m 43号一单元）时同时移除数字与孤立单位。
+        assertEquals(
+            "某巷 43号一单元",
+            OrderScreenshotCleaner.stripSplitDistanceNoise("488某巷 m 43号一单元"),
+        )
+        assertEquals(
+            "某路 12号",
+            OrderScreenshotCleaner.stripSplitDistanceNoise("320某路 km 12号"),
+        )
+        // 正常门牌不受影响。
+        assertEquals(
+            "某巷 43号一单元",
+            OrderScreenshotCleaner.stripSplitDistanceNoise("某巷 43号一单元"),
+        )
+    }
 }

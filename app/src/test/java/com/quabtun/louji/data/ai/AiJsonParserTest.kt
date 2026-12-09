@@ -258,4 +258,25 @@ class AiJsonParserTest {
         )
         assertEquals(DoorStatus.NO_DOOR, noDoor.doorIntact)
     }
+
+    @Test
+    fun parsesMapLandmarksArrayAndCommaString() {
+        val array = AiJsonParser.parseExtractionResponse(
+            """{"location":"某小区","mapLandmarks":["某路","某小学"]}""",
+        )!!
+        assertEquals(listOf("某路", "某小学"), array.mapLandmarks)
+
+        val comma = AiJsonParser.parseExtractionResponse(
+            """{"location":"某小区","周边地标":"某路，某中学、某广场"}""",
+        )!!
+        assertEquals(listOf("某路", "某中学", "某广场"), comma.mapLandmarks)
+    }
+
+    @Test
+    fun mapLandmarksDropPiiAndCapAtFive() {
+        val result = AiJsonParser.parseExtractionResponse(
+            """{"mapLandmarks":["某路","13812345678","某小区 3栋1804室","尾号 4821","某小学","某中学","某广场","某公园"]}""",
+        )!!
+        assertEquals(listOf("某路", "某小学", "某中学", "某广场", "某公园"), result.mapLandmarks)
+    }
 }

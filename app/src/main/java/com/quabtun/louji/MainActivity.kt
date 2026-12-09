@@ -529,6 +529,7 @@ private fun LouJiRoot(
                                 initialTrustList = initialTrustList,
                                 autoPaste = entry.arguments?.getInt("pasteNow") == 1,
                                 mediaProTools = settings.enableMediaProTools,
+                                addressGeocoder = container.addressGeocoder,
                                 onBack = { navController.popBackStack() },
                                 onSaved = { id ->
                                     navController.navigate("detail/$id") { popUpTo(ROUTE_LEDGER) }

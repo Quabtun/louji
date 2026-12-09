@@ -28,6 +28,7 @@ object AiJsonParser {
     private enum class Field {
         LOCATION, ROOM_NO, FLOOR, PHONE_TAIL, GENDER, NO_STAIRS,
         DOOR_INTACT, CAN_OPEN_FROM_ABOVE, WILL_COME_DOWN, TRUST_LIST, CLIMB_NOTE, REMARK,
+        MAP_LANDMARKS,
     }
 
     /** Normalized alias -> field. Keys are lowercased with `_ - space` stripped. */
@@ -47,6 +48,9 @@ object AiJsonParser {
         Field.TRUST_LIST to listOf("trustList", "listType", "blacklist", "名单", "黑白名单"),
         Field.CLIMB_NOTE to listOf("climbNote", "climbReason", "stairsNote", "爬楼说明", "爬楼原因", "为什么要爬楼"),
         Field.REMARK to listOf("remark", "note", "notes", "memo", "comment", "备注", "客户备注", "性格备注"),
+        Field.MAP_LANDMARKS to listOf(
+            "mapLandmarks", "landmarks", "nearbyLandmarks", "周边地标", "小地图地标",
+        ),
     )
 
     /** 反向语义键：出现这些键表示「需要爬楼」，取反后才是 noStairs。 */
@@ -162,7 +166,29 @@ object AiJsonParser {
             trustList = trustList,
             climbNote = textValue(find(Field.CLIMB_NOTE)?.second)?.let { collapseSpaces(it).take(300) },
             remark = textValue(find(Field.REMARK)?.second)?.let { collapseSpaces(it).take(300) },
+            mapLandmarks = parseLandmarks(find(Field.MAP_LANDMARKS)?.second),
         )
+    }
+
+    /** 小地图地标：接受字符串数组或逗号分隔字符串；过滤手机号/尾号/房号，最多 5 条。 */
+    internal fun parseLandmarks(element: JsonElement?): List<String> {
+        val rawItems = when (element) {
+            null, is JsonNull -> emptyList()
+            is JsonArray -> element.mapNotNull { part ->
+                (part as? JsonPrimitive)?.let { sanitizeLiteral(primitiveText(it)) }
+            }
+            is JsonPrimitive -> {
+                val text = sanitizeLiteral(primitiveText(element)) ?: ""
+                text.split(',', '，', '、', ';', '；')
+            }
+            else -> emptyList()
+        }
+        return rawItems
+            .map { it.trim().take(20) }
+            .filter { it.length in 2..20 }
+            .filter { !LocalPrivacyRedactor.shouldBlockExternalMapSearch(it) }
+            .distinct()
+            .take(5)
     }
 
     /** noStairs 优先直键；缺失时用反向键（needClimb 等）取反。 */

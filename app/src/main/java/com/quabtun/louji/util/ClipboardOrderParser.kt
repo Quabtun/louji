@@ -273,6 +273,8 @@ object ClipboardOrderParser {
             Regex("""^(?:收货地址|送餐地址|配送地址|顾客地址|地址|送到)\s*[:：]?\s*"""),
             "",
         )
+        // 先清掉 OCR 错位产生的「488某巷 m 43号」拆分距离残留。
+        value = OrderScreenshotCleaner.stripSplitDistanceNoise(value)
         // Semantic boundaries only: a double space is how OCR separates columns on the same row,
         // so cutting there would throw away a valid "小区 3栋" location.
         value = cutAtStopLabel(value)
@@ -323,8 +325,8 @@ object ClipboardOrderParser {
      */
     fun splitAddress(raw: String?): AddressParts {
         if (raw.isNullOrBlank()) return AddressParts()
-        // 清除行首距离前缀（488 m / 488m某巷）与行尾 UI 按钮（导航），再处理括号门牌。
-        var rest = raw.trim()
+        // 清除行首距离前缀（488 m / 488m某巷）、OCR 错位拆分距离残留与行尾 UI 按钮（导航）。
+        var rest = OrderScreenshotCleaner.stripSplitDistanceNoise(raw.trim())
             .replace(
                 Regex("""^\s*\d+(?:\.\d+)?\s*(?:m|M|米|km|KM|公里)(?:\s+|(?=[\u4e00-\u9fa5]))"""),
                 "",

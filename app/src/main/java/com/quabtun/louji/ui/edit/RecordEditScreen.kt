@@ -118,6 +118,7 @@ fun RecordEditScreen(
     onOpenExisting: (Long) -> Unit,
     onOpenAnnotate: (Long) -> Unit = {},
     mediaProTools: Boolean = true,
+    addressGeocoder: com.quabtun.louji.util.AddressGeocoder? = null,
 ) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val recentLocations by viewModel.recentLocations.collectAsStateWithLifecycle()
@@ -129,6 +130,7 @@ fun RecordEditScreen(
     var showDiscardDialog by remember { mutableStateOf(false) }
     var showMediaSheet by remember { mutableStateOf(false) }
     var showCamera by remember { mutableStateOf(false) }
+    var showVerifyMap by remember { mutableStateOf(false) }
     var cameraVideo by remember { mutableStateOf(false) }
     var pendingPaste by remember { mutableStateOf<ParsedOrder?>(null) }
     var pendingFillLabel by remember { mutableStateOf("剪贴板") }
@@ -447,12 +449,18 @@ fun RecordEditScreen(
                         shape = RoundedCornerShape(12.dp),
                         trailingIcon = {
                             IconButton(
-                                onClick = { viewModel.resolveLocationCoordinates(force = true) },
+                                onClick = {
+                                    if (addressGeocoder != null) {
+                                        showVerifyMap = true
+                                    } else {
+                                        viewModel.resolveLocationCoordinates(force = true)
+                                    }
+                                },
                                 modifier = Modifier.testTag("resolve_location_coordinates"),
                             ) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_pin),
-                                    contentDescription = "按位置文字查找地图坐标",
+                                    contentDescription = "地图校验位置",
                                 )
                             }
                         },
@@ -587,8 +595,11 @@ fun RecordEditScreen(
                                 },
                                 testTagPrefix = "decision_tile",
                             )
-                            Spacer(Modifier.height(8.dp))
-                            Surface(
+                            // 选「免爬」时隐藏门状态与开门情况（VM 会同时清空未保存的门状态）。
+                            AnimatedVisibility(visible = ui.draft.noStairs != TriState.YES) {
+                                Column {
+                                    Spacer(Modifier.height(8.dp))
+                                    Surface(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -697,6 +708,8 @@ fun RecordEditScreen(
                                         }
                                     }
                                 }
+                                }
+                            }
                             }
                             Spacer(Modifier.height(10.dp))
                             Row(
@@ -1198,6 +1211,23 @@ fun RecordEditScreen(
             onPick = { category ->
                 showPendingCategoryFor = null
                 media?.let { viewModel.setPendingCategory(it, category) }
+            },
+        )
+    }
+
+    // 悬浮地图校验：确认后写回位置文字与坐标，并取消在途旧寻址。
+    if (showVerifyMap && addressGeocoder != null) {
+        LocationVerifyMapDialog(
+            initialLocation = ui.draft.location,
+            initialLatitude = ui.draft.latitude,
+            initialLongitude = ui.draft.longitude,
+            referenceLandmarks = ui.miniMapLandmarks,
+            addressGeocoder = addressGeocoder,
+            onDismiss = { showVerifyMap = false },
+            onConfirm = { location, latitude, longitude ->
+                showVerifyMap = false
+                viewModel.setLocationWithCoordinates(location, latitude, longitude)
+                scope.launch { snackbar.showSnackbar("已校验并更新位置") }
             },
         )
     }

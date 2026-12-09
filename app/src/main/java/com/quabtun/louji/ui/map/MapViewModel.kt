@@ -360,6 +360,9 @@ class MapViewModel(
 
     fun toggleTraffic() = _ui.update { it.copy(trafficEnabled = !it.trafficEnabled) }
 
+    /** 工作区县标签（拖动模式顶部胶囊展示）；未设置时为空串。 */
+    fun currentWorkDistrictName(): String = addressGeocoder?.currentWorkDistrict().orEmpty()
+
     // ---------------------------------------------------------------------
     // 拖动地图修改位置（中心大头针微调模式）
     // ---------------------------------------------------------------------
@@ -374,13 +377,11 @@ class MapViewModel(
         perspectiveBeforeAdjust = _ui.value.perspective
         _ui.update {
             it.copy(
-                adjustingLocation = MapAdjustLocationState(
+                adjustingLocation = newAdjustLocationState(
                     recordId = pin.recordId,
                     originalLocation = pin.location,
                     latitude = pin.latitude,
                     longitude = pin.longitude,
-                    editedLocation = pin.location,
-                    resolvingAddress = true,
                 ),
                 // 3D 倾斜下针尖位置与视觉落点存在视差，调整期间强制 2D。
                 perspective = MapPerspective.VIEW_2D,
@@ -415,13 +416,11 @@ class MapViewModel(
         val longitude = center?.second ?: DEFAULT_CENTER.second
         _ui.update {
             it.copy(
-                adjustingLocation = MapAdjustLocationState(
+                adjustingLocation = newAdjustLocationState(
                     recordId = record.recordId,
                     originalLocation = record.location,
                     latitude = latitude,
                     longitude = longitude,
-                    editedLocation = record.location,
-                    resolvingAddress = true,
                 ),
                 perspective = MapPerspective.VIEW_2D,
                 selectedPin = null,
@@ -445,6 +444,8 @@ class MapViewModel(
                     latitude = latitude,
                     longitude = longitude,
                     isDragging = true,
+                    // 开始拖动即解锁：位置名称恢复随针尖实时刷新。
+                    manualTextLocked = false,
                 ),
             )
         }
@@ -481,27 +482,53 @@ class MapViewModel(
         val appContext = context.applicationContext
         adjustGeocodeJob = viewModelScope.launch {
             if (!immediate) delay(ADJUST_DEBOUNCE_MS)
-            val address = runCatching {
-                reverseGeocode(appContext, latitude, longitude)
-            }.getOrNull().orEmpty()
+            val detailed = runCatching {
+                reverseDetailed(appContext, latitude, longitude)
+            }.getOrNull() ?: ("" to emptyList())
             _ui.update { state ->
                 if (requestId != adjustRequestSeq) return@update state
                 val adjust = state.adjustingLocation ?: return@update state
                 state.copy(
-                    adjustingLocation = adjust.copy(
-                        resolvedAddress = address,
-                        resolvingAddress = false,
-                    ),
+                    // 拖动未锁定时位置名称自动跟随针尖；锁定（手动输入/点选候选）时保持不变。
+                    adjustingLocation = adjust.applyReverseResult(detailed.first, detailed.second),
                 )
             }
         }
     }
 
-    /** 用户编辑位置名称（确认时随坐标一起写回记录）。 */
+    /** 用户编辑位置名称（确认时随坐标一起写回记录）；手动编辑后锁定，直到再次拖动地图。 */
     fun setAdjustEditedLocation(value: String) {
         _ui.update { state ->
             val adjust = state.adjustingLocation ?: return@update state
-            state.copy(adjustingLocation = adjust.copy(editedLocation = value.take(60)))
+            state.copy(
+                adjustingLocation = adjust.copy(
+                    editedLocation = value.take(60),
+                    manualTextLocked = true,
+                ),
+            )
+        }
+    }
+
+    /** 点选针尖周边候选地名：写入输入框并锁定，直到用户再次拖动地图。 */
+    fun selectAdjustCandidate(name: String) {
+        val value = name.trim().take(60)
+        if (value.isEmpty()) return
+        _ui.update { state ->
+            val adjust = state.adjustingLocation ?: return@update state
+            state.copy(
+                adjustingLocation = adjust.copy(
+                    editedLocation = value,
+                    manualTextLocked = true,
+                ),
+            )
+        }
+    }
+
+    /** 底部调整卡片在「展开 / 单行极简」之间切换。 */
+    fun toggleAdjustCollapsed() {
+        _ui.update { state ->
+            val adjust = state.adjustingLocation ?: return@update state
+            state.copy(adjustingLocation = adjust.copy(collapsed = !adjust.collapsed))
         }
     }
 
@@ -513,7 +540,12 @@ class MapViewModel(
             if (resolved.isEmpty()) {
                 state
             } else {
-                state.copy(adjustingLocation = adjust.copy(editedLocation = resolved.take(60)))
+                state.copy(
+                    adjustingLocation = adjust.copy(
+                        editedLocation = resolved.take(60),
+                        manualTextLocked = true,
+                    ),
+                )
             }
         }
     }
@@ -965,13 +997,29 @@ class MapViewModel(
             runCatching {
                 com.amap.api.services.core.ServiceSettings.updatePrivacyShow(context, true, true)
                 com.amap.api.services.core.ServiceSettings.updatePrivacyAgree(context, true)
-                // 同城优先：使用 AddressGeocoder 持久化的当前城市，避免同名小区被匹配到外省。
-                val city = addressGeocoder?.currentCity().orEmpty()
-                val client = Inputtips(context, InputtipsQuery(keyword, city))
+                // 工作城市/区县优先：配置了工作城市就用它，否则用最近定位城市；关键词缺区县时自动补前缀。
+                val workCity = addressGeocoder?.currentWorkCity().orEmpty()
+                val city = workCity.ifBlank { addressGeocoder?.currentCity().orEmpty() }
+                val district = addressGeocoder?.currentWorkDistrict().orEmpty()
+                val queryKeyword = if (district.isNotBlank() && !keyword.contains(district)) {
+                    district + keyword
+                } else {
+                    keyword
+                }
+                val client = Inputtips(context, InputtipsQuery(queryKeyword, city))
                 client.setInputtipsListener(Inputtips.InputtipsListener { tips, code ->
                         val value = if (code == AMapException.CODE_AMAP_SUCCESS) {
                             tips.orEmpty().mapNotNull { tip ->
                                 runCatching {
+                                    val districtText = tip.district?.trim().orEmpty()
+                                    if (district.isNotBlank() && districtText.isNotEmpty() &&
+                                        !AddressGeocoder.matchesWorkDistrict(
+                                            districtText + " " + tip.address.orEmpty(),
+                                            district,
+                                        )
+                                    ) {
+                                        return@runCatching null
+                                    }
                                     val point = tip.point
                                     val name = tip.name?.trim().orEmpty().ifBlank {
                                         tip.address?.trim().orEmpty()
@@ -1025,6 +1073,27 @@ class MapViewModel(
         longitude: Double,
     ): String? = addressGeocoder?.reverseGeocode(latitude, longitude)
         ?: androidReverseGeocode(context, latitude, longitude)
+
+    /** 针尖详细逆地理：主地址 + 去重候选；无 geocoder 或空结果时回退系统 Geocoder。 */
+    private suspend fun reverseDetailed(
+        context: Context,
+        latitude: Double,
+        longitude: Double,
+    ): Pair<String, List<String>> {
+        val geocoder = addressGeocoder
+        if (geocoder != null) {
+            val detailed = runCatching {
+                geocoder.reverseGeocodeDetailed(latitude, longitude)
+            }.getOrNull()
+            if (detailed != null &&
+                (detailed.primaryAddress.isNotBlank() || detailed.candidates.isNotEmpty())
+            ) {
+                return detailed.primaryAddress to detailed.candidates
+            }
+        }
+        val fallback = androidReverseGeocode(context, latitude, longitude).orEmpty()
+        return fallback to listOfNotNull(fallback.takeIf { it.isNotBlank() })
+    }
 
     private suspend fun androidReverseGeocode(
         context: Context,

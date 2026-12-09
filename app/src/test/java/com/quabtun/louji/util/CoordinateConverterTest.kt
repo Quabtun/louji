@@ -98,4 +98,16 @@ class CoordinateConverterTest {
         )
         assertTrue(CoordinateConverter.normalizeAddressQueryCandidates("   ").isEmpty())
     }
+
+    @Test
+    fun gcj02ToWgs84RoundTripsWithinOneMeter() {
+        val gcj = CoordinateConverter.wgs84ToGcj02(31.2304, 121.4737)
+        val back = CoordinateConverter.gcj02ToWgs84(gcj.first, gcj.second)
+        val error = distanceMeters(31.2304, 121.4737, back.first, back.second)
+        assertTrue("反算误差应 < 1m，实际 $error", error < 1.0)
+
+        // 境外坐标不做偏移。
+        assertEquals(35.6762, CoordinateConverter.gcj02ToWgs84(35.6762, 139.6503).first, 1e-9)
+        assertEquals(139.6503, CoordinateConverter.gcj02ToWgs84(35.6762, 139.6503).second, 1e-9)
+    }
 }

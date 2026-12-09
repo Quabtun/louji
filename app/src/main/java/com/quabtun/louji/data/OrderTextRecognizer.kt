@@ -30,6 +30,10 @@ data class OcrResult(
     val visualLines: List<String> = emptyList(),
     val engineUsed: String = ENGINE_NONE,
     val errorReason: String? = null,
+    /** 原始 OCR 行框（缩放后图片坐标），供空间布局分析使用；旧调用默认空列表。 */
+    val boxes: List<OcrLineBox> = emptyList(),
+    val imageWidth: Int = 0,
+    val imageHeight: Int = 0,
 ) {
     val isEmpty: Boolean get() = rawText.isBlank()
 
@@ -89,6 +93,9 @@ data class OcrLineBox(
     val left: Int,
     val centerY: Int,
     val height: Int,
+    val right: Int = left,
+    val top: Int = centerY - height / 2,
+    val bottom: Int = centerY + height / 2,
 )
 
 /**
@@ -97,7 +104,10 @@ data class OcrLineBox(
  * overlapping tiles are dropped.
  */
 object OcrLineComposer {
-    fun compose(boxes: List<OcrLineBox>): List<String> {
+    /** 左栏独立距离数字/单位（如 `488`、`m`、`1.2公里`）。 */
+    private val LEFT_DISTANCE_ONLY = Regex("""^(?:\d{1,4}(?:\.\d+)?|m|M|km|KM|米|公里)$""")
+
+    fun compose(boxes: List<OcrLineBox>, imageWidth: Int = 0): List<String> {
         if (boxes.isEmpty()) return emptyList()
         val sorted = boxes.sortedWith(compareBy({ it.centerY }, { it.left }))
         val rows = mutableListOf<MutableList<OcrLineBox>>()
@@ -116,8 +126,21 @@ object OcrLineComposer {
 
         val output = mutableListOf<String>()
         rows.forEach { row ->
+            val ordered = row.sortedBy { it.left }
+            // 剔除左栏独立距离框：窄、靠左、纯距离数字，且与右侧主文本有明显间距。
+            val filtered = if (imageWidth > 0 && ordered.size >= 2) {
+                val first = ordered.first()
+                val next = ordered[1]
+                val narrow = first.left < imageWidth * 0.16f &&
+                    (first.right - first.left) < imageWidth * 0.18f
+                val distanceOnly = LEFT_DISTANCE_ONLY.matches(first.text.trim())
+                val gap = next.left - first.right >= first.height * 0.6f
+                if (narrow && distanceOnly && gap) ordered.drop(1) else ordered
+            } else {
+                ordered
+            }
             val seen = HashSet<String>()
-            val text = row.sortedBy { it.left }
+            val text = filtered
                 .map { it.text }
                 .filter { seen.add(it) }
                 .joinToString(" ")
@@ -177,7 +200,11 @@ class OrderTextRecognizer(
         val lineBoxes = mutableListOf<OcrLineBox>()
         var engineUsed = OcrResult.ENGINE_NONE
         var lastError: String? = null
+        var imageWidth = 0
+        var imageHeight = 0
         for (page in pages) {
+            imageWidth = maxOf(imageWidth, page.bitmap.width)
+            imageHeight = maxOf(imageHeight, page.yOffset + page.bitmap.height)
             val pass = recognizePage(page)
             if (pass.engine != OcrResult.ENGINE_NONE) engineUsed = pass.engine
             if (pass.error != null) lastError = pass.error
@@ -185,13 +212,16 @@ class OrderTextRecognizer(
         }
         pages.forEach { it.bitmap.recycle() }
 
-        val visualLines = rebuildVisualLines(lineBoxes)
+        val visualLines = rebuildVisualLines(lineBoxes, imageWidth)
         if (visualLines.isEmpty() && lastError == null) lastError = "没识别到文字"
         OcrResult(
             rawText = visualLines.joinToString("\n"),
             visualLines = visualLines,
             engineUsed = engineUsed,
             errorReason = if (visualLines.isEmpty()) lastError else null,
+            boxes = lineBoxes,
+            imageWidth = imageWidth,
+            imageHeight = imageHeight,
         )
     }
 
@@ -399,6 +429,9 @@ class OrderTextRecognizer(
                     left = box.left,
                     centerY = box.centerY() + yOffset,
                     height = maxOf(box.height(), 1),
+                    right = box.right,
+                    top = box.top + yOffset,
+                    bottom = box.bottom + yOffset,
                 )
             }
         }
@@ -407,8 +440,8 @@ class OrderTextRecognizer(
 
     // ---------------------------------------------------------- line rebuild
 
-    private fun rebuildVisualLines(boxes: List<OcrLineBox>): List<String> =
-        OcrLineComposer.compose(boxes)
+    private fun rebuildVisualLines(boxes: List<OcrLineBox>, imageWidth: Int = 0): List<String> =
+        OcrLineComposer.compose(boxes, imageWidth)
 
     // --------------------------------------------------------------- helpers
 

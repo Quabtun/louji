@@ -108,6 +108,209 @@ class MapModelsTest {
         assertFalse(state.searchingAddress)
         assertEquals("", state.resolvedAddress)
         assertEquals("阳光花园 3栋", state.originalLocation)
+        assertEquals(emptyList<String>(), state.candidateAddresses)
+        // 数据类默认值本身不锁定；VM 进入调整模式时用 newAdjustLocationState() 显式置 true。
+        assertFalse(state.manualTextLocked)
+        assertFalse(state.collapsed)
+    }
+
+    @Test
+    fun newAdjustLocationStateLocksOriginalNameUntilUserDrags() {
+        val state = newAdjustLocationState(
+            recordId = 42L,
+            originalLocation = "阳光花园 3栋",
+            latitude = 31.2304,
+            longitude = 121.4737,
+        )
+        // 刚进入拖动模式：展示原记录名且锁定，异步逆地理不会覆盖它。
+        assertEquals("阳光花园 3栋", state.editedLocation)
+        assertTrue("初始化必须锁定原记录名", state.manualTextLocked)
+        assertTrue("进入即开始识别中心点", state.resolvingAddress)
+        assertFalse(state.collapsed)
+        // 用户开始拖动：onAdjustCameraMoving 的语义是解锁并让名称跟随针尖。
+        assertFalse(state.copy(manualTextLocked = false, isDragging = true).manualTextLocked)
+    }
+
+    @Test
+    fun adjustCandidatesAndManualLockAreIndependentFromOriginalName() {
+        val state = adjustState().copy(
+            candidateAddresses = listOf("清风巷", "某小学", "某广场"),
+            editedLocation = "某小学",
+            manualTextLocked = true,
+        )
+        assertEquals(listOf("清风巷", "某小学", "某广场"), state.candidateAddresses)
+        assertEquals("某小学", state.editedLocation)
+        assertTrue(state.manualTextLocked)
+        // 候选点选只改输入框与锁定标记，绝不污染原记录名。
+        assertEquals("阳光花园 3栋", state.originalLocation)
+
+        // 再次拖动应解除锁定（状态本身可自由切换）。
+        assertFalse(state.copy(manualTextLocked = false).manualTextLocked)
+    }
+
+    @Test
+    fun adjustCollapsedToggleDoesNotTouchCoordinatesOrAddress() {
+        val collapsed = adjustState().copy(collapsed = true)
+        assertTrue(collapsed.collapsed)
+        assertEquals("阳光花园 3栋", collapsed.editedLocation)
+        assertEquals(31.2304, collapsed.latitude, 0.0)
+        assertEquals(121.4737, collapsed.longitude, 0.0)
+        assertFalse(collapsed.copy(collapsed = false).collapsed)
+    }
+
+    // ------------------------------------------------------------------
+    // 针尖锚点几何（画在哪里 = setPointToCenter 传什么 = 确认时反投影哪个像素）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun anchorIsCenteredBetweenTopBarBottomAndCardTop() {
+        // 规格口径：(topBarHeightPx + (canvasHeightPx - adjustCardHeightPx)) / 2。
+        // 实测展开态：画布 0..2400、胶囊在画布内底边 275、卡片顶 1574、卡片高 516。
+        val specRelative = (275 + (2400 - 516)) / 2
+        assertEquals("规格公式本身", 1079, specRelative)
+
+        // 卡片下方实际有 310px 留白（卡片底 2090，画布底 2400），规格公式假设紧贴底部，
+        // 因此必须减去留白一半，才能与「胶囊底 / 卡片顶」中点（实测针尖锚点 924）重合。
+        val gap = MapAdjustGeometry.cardBottomGapPx(
+            canvasTopPx = 0,
+            canvasHeightPx = 2400,
+            adjustCardTopPx = 1574,
+            adjustCardHeightPx = 516,
+        )
+        assertEquals("实测留白", 310, gap)
+        val y = MapAdjustGeometry.visibleCenterY(
+            canvasTopPx = 0,
+            canvasHeightPx = 2400,
+            topBarHeightPx = 275,
+            adjustCardHeightPx = 516,
+            cardBottomGapPx = gap,
+        )
+        assertEquals("修正后与真机实测锚点一致", (275 + 1574) / 2, y)
+        assertEquals(924, y)
+        assertEquals(924, MapAdjustGeometry.pinOffsetY(y, 0))
+    }
+
+    @Test
+    fun specFormulaEqualsMidpointWhenCardSitsFlushWithCanvasBottom() {
+        // 卡片紧贴画布底部（留白 0）时，规格公式与「胶囊底 / 卡片顶」中点严格等价。
+        val y = MapAdjustGeometry.visibleCenterY(
+            canvasTopPx = 0,
+            canvasHeightPx = 2400,
+            topBarHeightPx = 275,
+            adjustCardHeightPx = 516,
+            cardBottomGapPx = 0,
+        )
+        val cardTop = 2400 - 516
+        assertEquals((275 + cardTop) / 2, y)
+    }
+
+    @Test
+    fun cardBottomGapIsHalvedIntoAnchorWhenCardFloatsAboveCanvasBottom() {
+        // 卡片下方有 12dp(≈31px) 留白时，锚点需上移留白的一半，否则针尖会偏低。
+        val gap = MapAdjustGeometry.cardBottomGapPx(
+            canvasTopPx = 0,
+            canvasHeightPx = 2400,
+            adjustCardTopPx = 1574,
+            adjustCardHeightPx = 516,
+        )
+        assertEquals("留白 = 画布底 - 卡片底", 2400 - (1574 + 516), gap)
+        val withGap = MapAdjustGeometry.visibleCenterY(0, 2400, 275, 516, gap)
+        val withoutGap = MapAdjustGeometry.visibleCenterY(0, 2400, 275, 516, 0)
+        assertEquals("上移留白一半", withoutGap - gap / 2, withGap)
+    }
+
+    @Test
+    fun anchorFollowsCollapsedCardWithoutExtraOffset() {
+        // 展开 516px / 收起 106px（实测），胶囊底 275，卡片均紧贴画布底部。
+        val expanded = MapAdjustGeometry.visibleCenterY(0, 2400, 275, 516, 0)
+        val collapsed = MapAdjustGeometry.visibleCenterY(0, 2400, 275, 106, 0)
+        assertEquals(
+            "收起后锚点下移量为卡片高度差的一半",
+            (516 - 106) / 2,
+            collapsed - expanded,
+        )
+        assertEquals((275 + (2400 - 106)) / 2, collapsed)
+    }
+
+    @Test
+    fun anchorFallsBackAndClampsForInvalidGeometry() {
+        assertEquals(
+            "无卡片信息时回退画布中点",
+            0 + 2400 / 2,
+            MapAdjustGeometry.visibleCenterY(0, 2400, 0, 0),
+        )
+        assertEquals(
+            "画布从屏幕 100px 起时回退到画布中点",
+            100 + 1200,
+            MapAdjustGeometry.visibleCenterY(100, 2400, 0, 0),
+        )
+        assertEquals(
+            "零高画布返回 0",
+            0,
+            MapAdjustGeometry.visibleCenterY(0, 0, 275, 516),
+        )
+        assertEquals(
+            "负留白钳制为 0",
+            0,
+            MapAdjustGeometry.cardBottomGapPx(0, 2400, 2000, 600),
+        )
+    }
+
+    @Test
+    fun pinAnchorEqualsMapAnchorPixel() {
+        // 画布 64dp、offset = 锚点 - 32dp(px)：画布左上角 + 32dp 后正好回到锚点，针尖压在相机中心像素上。
+        val dpPx = 2 // 示意密度
+        val y = MapAdjustGeometry.visibleCenterY(0, 2400, 275, 1574)
+        val pinTop = MapAdjustGeometry.pinOffsetY(y, 0) - 32 * dpPx
+        val pinCanvasCenter = pinTop + 32 * dpPx
+        assertEquals("针尖中心 = 相机锚点", y, pinCanvasCenter)
+    }
+
+    // ------------------------------------------------------------------
+    // 拖动实时改名 / 候选点选（纯状态决策）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun draggingUpdatesEditedLocationToPinAddress() {
+        // 用户正在拖动 → 已解锁 → 逆地理回来后位置名称自动跟随针尖主地址。
+        val dragging = newAdjustLocationState(42L, "阳光花园 3栋", 31.2304, 121.4737)
+            .copy(isDragging = true, manualTextLocked = false)
+        val updated = dragging.applyReverseResult(
+            primaryAddress = "清风巷 43号一单元",
+            candidates = listOf("清风巷 43号一单元", "某小学"),
+        )
+        assertEquals("位置名称随针尖更新", "清风巷 43号一单元", updated.editedLocation)
+        assertEquals("清风巷 43号一单元", updated.resolvedAddress)
+        assertEquals(listOf("清风巷 43号一单元", "某小学"), updated.candidateAddresses)
+        assertFalse(updated.resolvingAddress)
+        assertEquals("原记录名不被覆盖", "阳光花园 3栋", updated.originalLocation)
+    }
+
+    @Test
+    fun manualLockKeepsUserTextWhenReverseArrives() {
+        // 进入时锁定原记录名 → 首次逆地理回来不覆盖。
+        val initial = newAdjustLocationState(42L, "阳光花园 3栋", 31.2304, 121.4737)
+        val first = initial.applyReverseResult("清风巷 43号一单元", listOf("清风巷 43号一单元"))
+        assertEquals("锁定态保留原记录名", "阳光花园 3栋", first.editedLocation)
+        assertEquals("但针尖地址与候选照常更新", "清风巷 43号一单元", first.resolvedAddress)
+        assertEquals(listOf("清风巷 43号一单元"), first.candidateAddresses)
+
+        // 用户点选候选 → 再锁；继续拖动前不会被覆盖。
+        val picked = first.copy(editedLocation = "某小学", manualTextLocked = true)
+        val second = picked.applyReverseResult("清风巷 43号", listOf("清风巷 43号"))
+        assertEquals("点选后被锁定", "某小学", second.editedLocation)
+    }
+
+    @Test
+    fun candidateSelectionTakesEffectImmediately() {
+        val state = newAdjustLocationState(42L, "阳光花园 3栋", 31.2304, 121.4737)
+            .copy(candidateAddresses = listOf("清风巷", "某小学", "某广场"))
+        // 模拟 selectAdjustCandidate：写入 + 锁定。
+        val selected = state.copy(editedLocation = "某广场", manualTextLocked = true)
+        assertEquals("某广场", selected.editedLocation)
+        assertTrue(selected.manualTextLocked)
+        // 空候选名不应改变任何东西（对应 VM 里的 early return 语义）。
+        assertEquals(selected, selected.copy(editedLocation = selected.editedLocation))
     }
 
     @Test

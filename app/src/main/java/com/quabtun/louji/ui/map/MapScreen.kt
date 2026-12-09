@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -58,9 +59,12 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -76,6 +80,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -83,6 +88,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -95,7 +101,13 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -188,6 +200,7 @@ fun MapScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .semantics { testTagsAsResourceId = true }
             .testTag("map_screen"),
     ) {
         when {
@@ -303,6 +316,33 @@ private fun BoxScope.MapCanvas(
     var mapCenter by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var syncingPerspective by remember { mutableStateOf(false) }
     val deviceAzimuth = rememberDeviceAzimuth(context, lifecycleOwner)
+    val isAdjusting = ui.adjustingLocation != null
+    // 拖动模式锚点：规格口径 = (topBarHeightPx + (canvasHeightPx - adjustCardHeightPx)) / 2。
+    // topBarHeightPx 取顶部胶囊在画布内的底边，adjustCardHeightPx 取卡片实测高度；
+    // 卡片下方还有外层 padding，需再减去该留白的一半才能与实际渲染重合（见 MapAdjustGeometry）。
+    var canvasWidthPx by remember { mutableIntStateOf(0) }
+    var canvasHeightPx by remember { mutableIntStateOf(0) }
+    var canvasTopPx by remember { mutableIntStateOf(0) }
+    var topBarHeightPx by remember { mutableIntStateOf(0) }
+    var adjustCardTopPx by remember { mutableIntStateOf(0) }
+    var adjustCardHeightPx by remember { mutableIntStateOf(0) }
+    val cardBottomGapPx = MapAdjustGeometry.cardBottomGapPx(
+        canvasTopPx = canvasTopPx,
+        canvasHeightPx = canvasHeightPx,
+        adjustCardTopPx = adjustCardTopPx,
+        adjustCardHeightPx = adjustCardHeightPx,
+    )
+    val visibleCenterY = if (!isAdjusting) {
+        canvasTopPx + canvasHeightPx / 2
+    } else {
+        MapAdjustGeometry.visibleCenterY(
+            canvasTopPx = canvasTopPx,
+            canvasHeightPx = canvasHeightPx,
+            topBarHeightPx = topBarHeightPx,
+            adjustCardHeightPx = adjustCardHeightPx,
+            cardBottomGapPx = cardBottomGapPx,
+        )
+    }
     if (mapView == null) {
         MapFallbackScreen(
             markers = ui.allMarkers,
@@ -364,16 +404,57 @@ private fun BoxScope.MapCanvas(
 
     AndroidView(
         factory = { mapView },
-        modifier = Modifier.fillMaxSize().testTag("map_canvas"),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("map_canvas")
+            .onSizeChanged { size ->
+                canvasWidthPx = size.width
+                canvasHeightPx = size.height
+            }
+            .onGloballyPositioned { canvasTopPx = it.boundsInRoot().top.toInt() },
     )
 
-    // 拖动调整模式下地图正中央的选点大头针：针尖精确落在中心点，拖动时轻抬、松手回落。
+    // 拖动调整模式下的选点大头针：针尖按锚点绝对像素定位，与 setPointToCenter 使用同一份几何。
     ui.adjustingLocation?.let { adjust ->
         AdjustCenterPin(
             isDragging = adjust.isDragging,
-            modifier = Modifier.align(Alignment.Center),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .offset {
+                    androidx.compose.ui.unit.IntOffset(
+                        0,
+                        if (isAdjusting) {
+                            // 画布 64dp、针尖在画布正中 → 左上角 = 锚点 - 32dp。
+                            MapAdjustGeometry.pinOffsetY(
+                                visibleCenterY = visibleCenterY,
+                                canvasTopPx = canvasTopPx,
+                            ) - (32 * density).toInt()
+                        } else {
+                            -canvasHeightPx
+                        },
+                    )
+                },
             color = statusColors.info,
         )
+    }
+
+    // 把高德相机中心精确锚定到同一像素坐标；退出调整模式恢复屏幕正中心。
+    LaunchedEffect(mapView, mapReady, isAdjusting, visibleCenterY, canvasWidthPx, canvasHeightPx) {
+        if (!mapReady || canvasWidthPx <= 0 || canvasHeightPx <= 0) return@LaunchedEffect
+        val aMap = runCatching { mapView.map }.getOrNull() ?: return@LaunchedEffect
+        runCatching {
+            aMap.setPointToCenter(
+                canvasWidthPx / 2,
+                if (isAdjusting) {
+                    MapAdjustGeometry.pinOffsetY(
+                        visibleCenterY = visibleCenterY,
+                        canvasTopPx = canvasTopPx,
+                    )
+                } else {
+                    canvasHeightPx / 2
+                },
+            )
+        }
     }
 
     LaunchedEffect(mapView, mapReady) {
@@ -710,7 +791,8 @@ private fun BoxScope.MapCanvas(
         }
     }
 
-    // ---- Top floating controls ----
+    // ---- Top floating controls（拖动调整模式下隐藏全部搜索/筛选/提示遮挡层） ----
+    AnimatedVisibility(visible = !isAdjusting) {
     Column(
         modifier = Modifier
             .align(Alignment.TopCenter)
@@ -1060,29 +1142,89 @@ private fun BoxScope.MapCanvas(
             }
         }
     }
+    }
 
-    // ---- Right floating toolbar ----
+    // 拖动模式顶部极简状态胶囊：图标 + 提示 + （可选）工作区县 + 取消。
+    AnimatedVisibility(visible = isAdjusting) {
+        val districtLabel = viewModel.currentWorkDistrictName()
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 8.dp)
+                .onGloballyPositioned {
+                    topBarHeightPx = (it.boundsInRoot().bottom - canvasTopPx).toInt()
+                }
+                .testTag("map_adjust_top_bar"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                shadowElevation = 4.dp,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_pin),
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                        tint = statusColors.info,
+                    )
+                    Text(
+                        text = "拖动地图对准目标",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                    if (districtLabel.isNotBlank()) {
+                        SemanticPill(text = districtLabel, tone = PillTone.INFO)
+                    }
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = viewModel::cancelAdjustLocation) { Text("取消") }
+        }
+    }
+
+    // ---- Right floating toolbar（拖动模式只保留定位 + 放大 + 缩小，并上移到顶部下方） ----
     Column(
-        modifier = Modifier
-            .align(Alignment.CenterEnd)
-            .padding(end = 14.dp),
+        modifier = if (isAdjusting) {
+            Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(end = 14.dp, top = 56.dp)
+        } else {
+            Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 14.dp)
+        },
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        MapCompassButton(
-            bearing = mapBearing,
-            azimuth = deviceAzimuth,
-            tag = "map_compass",
-            onClick = {
-                runCatching {
-                    mapView.map?.animateCamera(CameraUpdateFactory.changeBearing(0f), 320L, null)
-                }
-            },
-        )
-        MapPerspectiveButton(
-            perspective = ui.perspective,
-            tag = "map_perspective",
-            onClick = viewModel::togglePerspective,
-        )
+        if (!isAdjusting) {
+            MapCompassButton(
+                bearing = mapBearing,
+                azimuth = deviceAzimuth,
+                tag = "map_compass",
+                onClick = {
+                    runCatching {
+                        mapView.map?.animateCamera(CameraUpdateFactory.changeBearing(0f), 320L, null)
+                    }
+                },
+            )
+            MapPerspectiveButton(
+                perspective = ui.perspective,
+                tag = "map_perspective",
+                onClick = viewModel::togglePerspective,
+            )
+        }
         MapControlButton(
             iconRes = R.drawable.ic_locate,
             label = "回到当前位置",
@@ -1092,19 +1234,21 @@ private fun BoxScope.MapCanvas(
                 if (hasPermission) viewModel.locateMe(context) else onRequestPermission()
             },
         )
-        MapControlButton(
-            iconRes = R.drawable.ic_layers,
-            label = "切换地图图层，当前${layer.label}",
-            tag = "map_layer",
-            onClick = { layer = layer.next() },
-        )
-        MapControlButton(
-            iconRes = R.drawable.ic_traffic,
-            label = "路况开关",
-            tag = "map_traffic",
-            selected = ui.trafficEnabled,
-            onClick = viewModel::toggleTraffic,
-        )
+        if (!isAdjusting) {
+            MapControlButton(
+                iconRes = R.drawable.ic_layers,
+                label = "切换地图图层，当前${layer.label}",
+                tag = "map_layer",
+                onClick = { layer = layer.next() },
+            )
+            MapControlButton(
+                iconRes = R.drawable.ic_traffic,
+                label = "路况开关",
+                tag = "map_traffic",
+                selected = ui.trafficEnabled,
+                onClick = viewModel::toggleTraffic,
+            )
+        }
         MapControlButton(
             icon = Icons.Filled.Add,
             label = "放大地图",
@@ -1121,12 +1265,14 @@ private fun BoxScope.MapCanvas(
                 runCatching { mapView.map?.animateCamera(CameraUpdateFactory.zoomOut()) }
             },
         )
-        MapControlButton(
-            iconRes = R.drawable.ic_pin,
-            label = "总览全部点位",
-            tag = "map_overview",
-            onClick = { moveToOverview() },
-        )
+        if (!isAdjusting) {
+            MapControlButton(
+                iconRes = R.drawable.ic_pin,
+                label = "总览全部点位",
+                tag = "map_overview",
+                onClick = { moveToOverview() },
+            )
+        }
     }
 
     // ---- Bottom cards ----
@@ -1181,10 +1327,32 @@ private fun BoxScope.MapCanvas(
                     onEditedLocationChange = viewModel::setAdjustEditedLocation,
                     onLocateAddress = { viewModel.locateAdjustEditedAddress(context) },
                     onUseResolvedAddress = viewModel::applyResolvedAddressToEditedLocation,
+                    onSelectCandidate = viewModel::selectAdjustCandidate,
+                    onToggleCollapsed = viewModel::toggleAdjustCollapsed,
+                    modifier = Modifier.onGloballyPositioned { coords ->
+                        adjustCardTopPx = coords.boundsInRoot().top.toInt()
+                        adjustCardHeightPx = coords.size.height
+                    },
                     onCancel = viewModel::cancelAdjustLocation,
                     onConfirm = {
-                        // 以相机实时中心为准：拖动刚结束/动画未落定时状态坐标可能滞后一帧。
-                        val target = runCatching { mapView.map?.cameraPosition?.target }.getOrNull()
+                        // 所见即所存：用与针尖绘制、setPointToCenter 完全相同的像素锚点反投影。
+                        val projected = if (canvasWidthPx > 0 && canvasHeightPx > 0) {
+                            runCatching {
+                                mapView.map?.projection?.fromScreenLocation(
+                                    android.graphics.Point(
+                                        canvasWidthPx / 2,
+                                        MapAdjustGeometry.pinOffsetY(
+                                            visibleCenterY = visibleCenterY,
+                                            canvasTopPx = canvasTopPx,
+                                        ),
+                                    ),
+                                )
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                        val target = projected
+                            ?: runCatching { mapView.map?.cameraPosition?.target }.getOrNull()
                         viewModel.confirmAdjustLocation(target?.latitude, target?.longitude)
                     },
                 )
@@ -1429,19 +1597,18 @@ private fun MapCompassButton(
     }
 }
 
-/** 地图正中央的选点大头针：水滴针体针尖精确落在中心点，四向细准星 + 底部投影点。 */
+/** 地图可见净空中心的大头针：针尖（最低蓝色像素）精确落在锚点，四向准星对称，无向下越界刻度。 */
 @Composable
 private fun AdjustCenterPin(
     isDragging: Boolean,
     modifier: Modifier = Modifier,
     color: Color,
 ) {
-    // 拖动时仅轻抬水滴针体，地面投影圆点与四向准星固定在地图正中心。
+    // 拖动时仅轻抬水滴针体，地面投影点与四向准星固定在地图正中心。
     val pinLift by animateDpAsState(
         targetValue = if (isDragging) (-8).dp else 0.dp,
         label = "adjust_pin_lift",
     )
-    val shadowColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.30f)
     val centerDotColor = MaterialTheme.colorScheme.surface
     Canvas(modifier = modifier.size(64.dp)) {
         val center = Offset(size.width / 2f, size.height / 2f)
@@ -1449,17 +1616,11 @@ private fun AdjustCenterPin(
         val tick = 5.dp.toPx()
         val gap = 6.dp.toPx()
         val tickColor = color.copy(alpha = 0.9f)
-        // 四向准星
+        // 准星：上 + 左 + 右三向刻度。下方不画刻度，让针尖自己成为最低的蓝色像素，
+        // 从而「最低蓝色像素 = 锚点 = setPointToCenter 的像素」严格重合（0 像素误差）。
         drawLine(tickColor, Offset(center.x - gap, center.y), Offset(center.x - gap - tick, center.y), stroke)
         drawLine(tickColor, Offset(center.x + gap, center.y), Offset(center.x + gap + tick, center.y), stroke)
         drawLine(tickColor, Offset(center.x, center.y - gap), Offset(center.x, center.y - gap - tick), stroke)
-        drawLine(tickColor, Offset(center.x, center.y + gap), Offset(center.x, center.y + gap + tick), stroke)
-        // 地面投影点
-        drawCircle(
-            color = shadowColor,
-            radius = 3.dp.toPx(),
-            center = Offset(center.x, center.y + 9.dp.toPx()),
-        )
         // 水滴针体（针尖精确在中心点；仅针体随拖动轻抬）
         val tipY = center.y + pinLift.toPx()
         val headRadius = 8.dp.toPx()
@@ -1481,10 +1642,24 @@ private fun AdjustCenterPin(
             lineTo(center.x, tipY)
             close()
         }
+        // 白色描边先画在针体下方（形成外发光），再压蓝色针体，
+        // 保证针尖像素是纯蓝、最低蓝色像素严格等于锚点。
+        drawPath(
+            path = path,
+            color = centerDotColor,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.4.dp.toPx()),
+        )
         drawPath(path, color)
-        // 中心白点
-        drawCircle(centerDotColor, radius = 2.4.dp.toPx(), center = Offset(center.x, tipY))
-        drawCircle(color, radius = 1.2.dp.toPx(), center = Offset(center.x, tipY))
+        // 针尖补一小段实心短线（止于锚点像素，不越过）：抵消 path 尖锐末端的抗锯齿，
+        // 让「最低蓝色像素」与 setPointToCenter 的像素严格一致（0 像素误差）。
+        // 必须用 Butt 平头：Round 线帽会向下外溢半个线宽（≈1.85px），使最低像素落到锚点下方 1px。
+        drawLine(
+            color = color,
+            start = Offset(center.x, center.y - 1.6.dp.toPx()),
+            end = Offset(center.x, center.y),
+            strokeWidth = 1.4.dp.toPx(),
+            cap = androidx.compose.ui.graphics.StrokeCap.Butt,
+        )
     }
 }
 
@@ -1500,6 +1675,9 @@ private fun AdjustLocationCard(
     onEditedLocationChange: (String) -> Unit,
     onLocateAddress: () -> Unit,
     onUseResolvedAddress: () -> Unit,
+    onSelectCandidate: (String) -> Unit,
+    onToggleCollapsed: () -> Unit,
+    modifier: Modifier = Modifier,
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -1512,7 +1690,7 @@ private fun AdjustLocationCard(
         onLocateAddress()
     }
     Surface(
-        modifier = Modifier.fillMaxWidth().testTag("map_adjust_card"),
+        modifier = modifier.fillMaxWidth().testTag("map_adjust_card"),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -1520,138 +1698,211 @@ private fun AdjustLocationCard(
         shadowElevation = 10.dp,
     ) {
         Column(
-            modifier = Modifier
-                .padding(16.dp)
-                .verticalScroll(rememberScrollState()),
+            modifier = if (state.collapsed) {
+                Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+            } else {
+                Modifier
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .verticalScroll(rememberScrollState())
+            },
         ) {
+            if (state.collapsed) {
+                // 单行极简态（约 60dp）：位置名 + 展开 + 确认，尽量把地图留给拖动。
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (state.resolvingAddress) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Text(
+                        text = state.editedLocation.ifBlank { "未填位置名称" },
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onToggleCollapsed)
+                            .testTag("map_adjust_collapse_toggle"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowUp,
+                            contentDescription = "展开",
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Button(
+                        onClick = onConfirm,
+                        modifier = Modifier.height(32.dp).testTag("map_confirm_adjust"),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                    ) { Text("确认", style = MaterialTheme.typography.labelMedium) }
+                }
+            } else {
+            // 顶部精简栏：坐标简显 / 识别中 + 缩小。
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     painter = painterResource(R.drawable.ic_pin),
                     contentDescription = null,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(15.dp),
                     tint = statusColors.info,
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
+                if (state.resolvingAddress) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(12.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
                 Text(
-                    text = "正在调整位置：${state.originalLocation}",
+                    text = "${ExternalMapNavigator.formatCoordinate(state.latitude)}, " +
+                        ExternalMapNavigator.formatCoordinate(state.longitude),
                     modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFeatureSettings = TabularNumbers.fontFeatureSettings,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(RoundedCornerShape(50))
+                        .clickable(onClick = onToggleCollapsed)
+                        .testTag("map_adjust_collapse_toggle"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = "缩小",
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "拖动地图让针尖对准目标，或输入地址一键定位",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(10.dp))
+
+            Spacer(Modifier.height(4.dp))
             OutlinedTextField(
                 value = state.editedLocation,
                 onValueChange = onEditedLocationChange,
                 modifier = Modifier.fillMaxWidth().testTag("map_adjust_address_input"),
-                label = { Text("位置名称（可直接输入修改）") },
+                label = { Text("位置名称") },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium,
                 shape = RoundedCornerShape(12.dp),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { submitAddress() }),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (state.searchingAddress) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                }
-                TextButton(
-                    onClick = ::submitAddress,
-                    enabled = !state.searchingAddress && state.editedLocation.isNotBlank(),
-                    modifier = Modifier.testTag("map_adjust_locate_address"),
-                ) { Text("定位到此地址") }
-            }
-            Spacer(Modifier.height(10.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                contentColor = MaterialTheme.colorScheme.onSurface,
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "针尖位置",
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (state.resolvedAddress.isNotBlank() &&
-                            state.resolvedAddress != state.editedLocation
-                        ) {
-                            TextButton(
-                                onClick = onUseResolvedAddress,
-                                modifier = Modifier
-                                    .height(28.dp)
-                                    .testTag("map_adjust_use_resolved"),
-                                contentPadding = PaddingValues(horizontal = 8.dp),
-                            ) { Text("采用此地址", style = MaterialTheme.typography.labelSmall) }
-                        }
-                    }
-                    if (state.resolvingAddress) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                trailingIcon = {
+                    IconButton(
+                        onClick = ::submitAddress,
+                        enabled = !state.searchingAddress && state.editedLocation.isNotBlank(),
+                        modifier = Modifier.testTag("map_adjust_locate_address"),
+                    ) {
+                        if (state.searchingAddress) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(14.dp),
                                 strokeWidth = 2.dp,
                             )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "正在识别该位置…",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        } else {
+                            Icon(Icons.Filled.Search, contentDescription = "查找定位")
                         }
-                    } else {
-                        Text(
-                            text = state.resolvedAddress.ifBlank { "未识别到具体门牌，可输入地址定位" },
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                    }
+                },
+            )
+            if (state.candidateAddresses.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .testTag("map_adjust_candidates"),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    state.candidateAddresses.forEach { candidate ->
+                        FilterChip(
+                            selected = candidate == state.editedLocation,
+                            onClick = { onSelectCandidate(candidate) },
+                            label = {
+                                Text(
+                                    candidate,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                         )
                     }
-                    Spacer(Modifier.height(4.dp))
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "针尖位置",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (state.resolvedAddress.isNotBlank() &&
+                    state.resolvedAddress != state.editedLocation
+                ) {
+                    TextButton(
+                        onClick = onUseResolvedAddress,
+                        modifier = Modifier
+                            .height(26.dp)
+                            .testTag("map_adjust_use_resolved"),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) { Text("采用此地址", style = MaterialTheme.typography.labelSmall) }
+                }
+            }
+            if (state.resolvingAddress) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(12.dp),
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "${ExternalMapNavigator.formatCoordinate(state.latitude)}, " +
-                            ExternalMapNavigator.formatCoordinate(state.longitude),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFeatureSettings = TabularNumbers.fontFeatureSettings,
-                        ),
+                        text = "正在识别该位置…",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            } else {
+                Text(
+                    text = state.resolvedAddress.ifBlank { "未识别到具体门牌，可输入地址定位" },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
                     onClick = onCancel,
-                    modifier = Modifier.weight(1f).height(48.dp),
+                    modifier = Modifier.weight(1f).height(42.dp),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(0.dp),
                 ) { Text("取消") }
                 Button(
                     onClick = onConfirm,
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .height(42.dp)
                         .testTag("map_confirm_adjust"),
                     shape = RoundedCornerShape(12.dp),
-                ) { Text("确认新位置") }
+                    contentPadding = PaddingValues(0.dp),
+                ) { Text("确认位置") }
+            }
             }
         }
     }

@@ -80,6 +80,8 @@ data class RecordEditUiState(
     val manualShowClimbDoor: Boolean = false,
     /** 用户手动点过「要爬 / 免爬」，之后不再按地址类型自动改写。 */
     val noStairsManuallyEdited: Boolean = false,
+    /** OCR 小地图周边公开地标（仅用于地图交叉校验，不写数据库）。 */
+    val miniMapLandmarks: List<String> = emptyList(),
     /** Set when a save would duplicate a non-deleted record; the UI decides how to proceed. */
     val duplicateConflict: DuplicateRecordHit? = null,
 )
@@ -314,7 +316,27 @@ class RecordEditViewModel(
 
     fun setNoStairs(value: TriState) = _ui.update { state ->
         // 手动选择后，地址类型自动默认不再改写用户的决定。
-        state.copy(draft = state.draft.copy(noStairs = value), noStairsManuallyEdited = true)
+        // 选「免爬」时门状态区块会被隐藏：同步清空门状态/开门情况，避免隐藏脏数据静默入库。
+        val clearDoor = value == TriState.YES
+        val revertComeDown = clearDoor && willComeDownAutoSynced
+        if (revertComeDown) willComeDownAutoSynced = false
+        state.copy(
+            draft = state.draft.copy(
+                noStairs = value,
+                doorIntact = if (clearDoor) DoorStatus.UNKNOWN else state.draft.doorIntact,
+                canOpenFromAbove = if (clearDoor) {
+                    DoorOpenOption.UNKNOWN
+                } else {
+                    state.draft.canOpenFromAbove
+                },
+                willComeDown = if (revertComeDown) {
+                    TriState.UNKNOWN
+                } else {
+                    state.draft.willComeDown
+                },
+            ),
+            noStairsManuallyEdited = true,
+        )
     }
 
     fun setGender(value: Gender) = updateDraft { copy(gender = value) }
@@ -429,12 +451,17 @@ class RecordEditViewModel(
 
     /** Result of a successful "use current location": text plus the pin behind it. */
     fun setLocationWithCoordinates(location: String, latitude: Double?, longitude: Double?) {
+        // 悬浮地图校验结果优先：取消在途防抖寻址，防止旧查询覆盖刚校验好的坐标。
+        addressResolveJob?.cancel()
+        addressResolveJob = null
         _ui.update { state ->
             val next = state.withCategoryDefault(
                 state.draft.copy(location = location.take(60)),
             )
             state.copy(
                 locationAutoFilled = false,
+                locationCoordinateMatched = latitude != null && longitude != null,
+                resolvingLocation = false,
                 draft = next.withCoordinates(latitude, longitude),
             )
         }
@@ -496,9 +523,11 @@ class RecordEditViewModel(
             return
         }
         _ui.update { it.copy(resolvingLocation = true, locationCoordinateMatched = false) }
+        val landmarks = _ui.value.miniMapLandmarks
         val resolved = runCatching {
             repository.findReusableCoordinates(location)
-                ?: addressGeocoder?.resolve(location)?.let { it.latitude to it.longitude }
+                ?: addressGeocoder?.resolve(location, referenceLandmarks = landmarks)
+                    ?.let { it.latitude to it.longitude }
         }.getOrNull()
         _ui.update { state ->
             // 代际校验：查询期间地址被改过则丢弃旧结果。
@@ -804,7 +833,7 @@ class RecordEditViewModel(
                     aiOrderAnalyzer.analyze(
                         text = "",
                         imageUri = null,
-                        preExtractedOcrText = ocr.rawText,
+                        preExtractedOcr = ocr,
                         overrideTrustList = _ui.value.draft.trustList,
                     )
                 }.getOrElse { error ->
@@ -961,8 +990,10 @@ class RecordEditViewModel(
                 ) {
                     val location = draftToSave.location.trim()
                     val reusable = repository.findReusableCoordinates(location)
+                    val landmarks = state.miniMapLandmarks
                     val resolved = reusable ?: withTimeoutOrNull(3_000) {
-                        addressGeocoder?.resolve(location)?.let { it.latitude to it.longitude }
+                        addressGeocoder?.resolve(location, referenceLandmarks = landmarks)
+                            ?.let { it.latitude to it.longitude }
                     }
                     if (resolved != null) {
                         draftToSave = draftToSave.copy(
@@ -1134,6 +1165,7 @@ class RecordEditViewModel(
             floorAutoFilledFromRoom = decision.autoFilledFromRoom,
             locationAutoFilled = if (autoFilledReplaced) false else locationAutoFilled,
             recognizedFields = extracted.labels(),
+            miniMapLandmarks = extracted.mapLandmarks,
             aiAnalyzing = false,
         )
     }

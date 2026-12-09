@@ -72,8 +72,8 @@ class RecordFlowTest {
         compose.onNodeWithText("门禁在左手边").performScrollTo().assertExists()
         compose.onNodeWithText("爬楼说明").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("客户会下楼拿，电梯直达").performScrollTo().assertExists()
-        // 「不用爬楼」出现两处：详情头部状态印章 + 台账「不用爬楼」行。
-        compose.onAllNodesWithText("不用爬楼").assertCountEquals(2)
+        // 「不用爬楼」只剩台账行标签（记录为「要爬」，头部状态印章显示「要爬楼」）。
+        compose.onAllNodesWithText("不用爬楼").assertCountEquals(1)
     }
 
     @Test
@@ -102,14 +102,15 @@ class RecordFlowTest {
         compose.waitForIdle()
         compose.onNodeWithTag("filter_STAIRS").performClick()
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("没有匹配的记录").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("阳光花园 3 栋").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("没有匹配的记录").assertIsDisplayed()
+        compose.onNodeWithText("阳光花园 3 栋").assertIsDisplayed()
 
         compose.onNodeWithTag("filter_NO_STAIRS").performClick()
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("阳光花园 3 栋").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("没有匹配的记录").fetchSemanticsNodes().isNotEmpty()
         }
+        compose.onNodeWithText("没有匹配的记录").assertIsDisplayed()
         compose.onNodeWithTag("filter_ALL").performClick()
         compose.onAllNodesWithText("有媒体").assertCountEquals(0)
         compose.onAllNodesWithText("客户会下楼拿，电梯直达").assertCountEquals(1)
@@ -287,8 +288,9 @@ class RecordFlowTest {
         // 现代小区默认收起爬楼/门状态，先填位置再手动展开，覆盖「老楼特例」入口。
         compose.onNodeWithTag("field_location").performScrollTo().performTextInput("阳光花园 3 栋")
         compose.onNodeWithTag("toggle_manual_climb_door").performScrollTo().performClick()
-        // "免爬" is the second option in the new two-choice decision.
-        compose.onNodeWithTag("decision_tile_1").performClick()
+        // 「要爬」下门状态才可见（v2.7.2 起「免爬」会隐藏并清空门状态）。
+        // 必须先滚动到可见：performClick 是把触摸注入到节点中心，节点在屏幕外会点空。
+        compose.onNodeWithTag("decision_tile_0").performScrollTo().performClick()
         compose.onNodeWithTag("field_climb_note").performTextInput("客户会下楼拿，电梯直达")
         Espresso.closeSoftKeyboard()
         compose.onNodeWithTag("field_tail").performScrollTo().performTextInput("4821")

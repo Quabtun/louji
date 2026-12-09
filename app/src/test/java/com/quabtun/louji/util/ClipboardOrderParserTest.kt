@@ -392,4 +392,13 @@ class ClipboardOrderParserTest {
         assertEquals("某工业园 5栋", parsed.location)
         assertEquals("302", parsed.roomNo)
     }
+
+    @Test
+    fun splitDistanceResidueDoesNotPolluteLocation() {
+        // v2.7.2：`488某巷 m 43号一单元` 这类 OCR 错位残留必须整体清掉。
+        val parsed = ClipboardOrderParser.parse("488某巷 m 43号一单元 尾号 4624")
+        assertEquals("某巷 43号一单元", parsed.location)
+        assertEquals("4624", parsed.phoneTail)
+        assertNull(parsed.roomNo)
+    }
 }

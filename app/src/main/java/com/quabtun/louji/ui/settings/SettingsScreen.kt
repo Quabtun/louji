@@ -54,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -64,6 +65,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.quabtun.louji.R
+import com.quabtun.louji.data.AppSettings
 import com.quabtun.louji.data.ImportMode
 import com.quabtun.louji.model.ThemeMode
 import com.quabtun.louji.ui.components.SectionHeader
@@ -91,6 +93,8 @@ fun SettingsScreen(
     val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
     val aiTestState by viewModel.aiTestState.collectAsStateWithLifecycle()
     val aiIngestState by viewModel.aiIngestState.collectAsStateWithLifecycle()
+    val workDetecting by viewModel.workRegionDetecting.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showThemeDialog by remember { mutableStateOf(false) }
@@ -170,6 +174,14 @@ fun SettingsScreen(
                         onClick = { showThemeDialog = true },
                     )
                 }
+
+                Spacer(Modifier.height(20.dp))
+                WorkRegionSection(
+                    settings = settings,
+                    detecting = workDetecting,
+                    onSave = viewModel::setWorkRegion,
+                    onDetect = { onResult -> viewModel.detectWorkRegionFromLocation(context, onResult) },
+                )
 
                 Spacer(Modifier.height(20.dp))
                 SectionHeader("数据备份与恢复")
@@ -694,4 +706,132 @@ internal fun FunctionSwitchRow(
             )
         },
     )
+}
+
+/**
+ * 工作区域（市 / 区）锁定：设置后正向寻址强制同城+同区，防止重名地址跨区漂移。
+ * 「从当前定位自动识别」只回填输入框，需用户点「保存」才生效。
+ */
+@Composable
+private fun WorkRegionSection(
+    settings: AppSettings,
+    detecting: Boolean,
+    onSave: (String, String) -> Unit,
+    onDetect: (onResult: (String?, String?, String?) -> Unit) -> Unit,
+) {
+    var showDialog by remember { mutableStateOf(false) }
+    var cityInput by remember { mutableStateOf("") }
+    var districtInput by remember { mutableStateOf("") }
+    var detectError by remember { mutableStateOf<String?>(null) }
+    val configured = settings.workCity.isNotBlank() || settings.workDistrict.isNotBlank()
+    val subtitle = when {
+        settings.workCity.isNotBlank() && settings.workDistrict.isNotBlank() ->
+            "${settings.workCity} · ${settings.workDistrict}"
+        settings.workCity.isNotBlank() -> settings.workCity
+        settings.workDistrict.isNotBlank() -> settings.workDistrict
+        else -> "未限制（按当前定位自动识别）· 设置后可防止重名地址漂移"
+    }
+
+    SectionHeader("工作区域")
+    Spacer(Modifier.height(10.dp))
+    SettingsCard {
+        SettingsRow(
+            title = "工作区域（市 / 区）",
+            subtitle = subtitle,
+            icon = R.drawable.ic_pin,
+            modifier = Modifier.testTag("settings_work_region"),
+            onClick = {
+                cityInput = settings.workCity
+                districtInput = settings.workDistrict
+                detectError = null
+                showDialog = true
+            },
+        )
+    }
+
+    if (showDialog) {
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = { Text("工作区域") },
+            text = {
+                Column {
+                    Text(
+                        "设置后地址只在本市/本区内解析，避免同名小区、路名漂到外区。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = cityInput,
+                        onValueChange = { cityInput = it.take(20) },
+                        label = { Text("工作城市") },
+                        placeholder = { Text("如 珠海市 / 深圳市") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("input_work_city"),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = districtInput,
+                        onValueChange = { districtInput = it.take(20) },
+                        label = { Text("工作区 / 县") },
+                        placeholder = { Text("如 金湾区 / 南山区") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("input_work_district"),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    TextButton(
+                        onClick = {
+                            detectError = null
+                            onDetect { city, district, error ->
+                                if (city != null) cityInput = city
+                                if (district != null) districtInput = district
+                                detectError = error
+                            }
+                        },
+                        enabled = !detecting,
+                        modifier = Modifier.testTag("detect_work_region"),
+                    ) {
+                        if (detecting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(if (detecting) "正在识别…" else "从当前定位自动识别")
+                    }
+                    detectError?.let { error ->
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onSave(cityInput.trim(), districtInput.trim())
+                        showDialog = false
+                    },
+                    modifier = Modifier.testTag("save_work_region"),
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (configured) {
+                        TextButton(
+                            onClick = {
+                                onSave("", "")
+                                showDialog = false
+                            },
+                            modifier = Modifier.testTag("clear_work_region"),
+                        ) { Text("清空限制") }
+                    }
+                    TextButton(onClick = { showDialog = false }) { Text("取消") }
+                }
+            },
+        )
+    }
 }

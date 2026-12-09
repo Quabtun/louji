@@ -166,11 +166,34 @@ object OrderScreenshotCleaner {
     }
 
     /** 单行清洗：去距离前缀、去行尾 UI 按钮、收敛空白。 */
-    private fun cleanLine(line: String): String = line
+    private fun cleanLine(line: String): String = stripSplitDistanceNoise(line)
         .replace(DISTANCE_LINE_PREFIX, "")
         .replace(TRAILING_UI_SUFFIX, "")
         .trim()
         .trim('，', ',', '。', '；', ';')
+
+    /** 行首距离数字（紧跟汉字，如 `488某巷`）。 */
+    private val SPLIT_DISTANCE_LEAD = Regex("""^\s*\d{2,4}(?:\.\d+)?\s*(?=[\u4e00-\u9fa5])""")
+
+    /** 被空白/汉字夹住的孤立距离单位（如 `某巷 m 43号`）。 */
+    private val ISOLATED_UNIT = Regex("""(?<=[\u4e00-\u9fa5\s])(?:m|M|km|KM)(?=[\s\d\u4e00-\u9fa5]|$)""")
+
+    /**
+     * 清理 OCR 错位造成的拆分距离残留：`488某巷 m 43号一单元` → `某巷 43号一单元`。
+     * 只有「行首 2–4 位数字紧跟汉字」且「行内存在孤立距离单位」时才同时移除两者，
+     * 避免误伤正常门牌（如 `43号一单元`）。
+     */
+    fun stripSplitDistanceNoise(value: String): String {
+        var text = value
+        val lead = SPLIT_DISTANCE_LEAD.find(text)
+        // 只有「行首数字紧跟汉字」且「行内还有孤立距离单位」才是 OCR 拆分错位；
+        // 标准的 `488 m 某巷` 交给 DISTANCE_LINE_PREFIX 处理，这里不动。
+        if (lead != null && ISOLATED_UNIT.containsMatchIn(text)) {
+            text = text.removeRange(lead.range)
+            text = text.replace(Regex("""\s+(?:m|M|km|KM)\s+"""), " ")
+        }
+        return text.replace(Regex("""\s{2,}"""), " ")
+    }
 
     /** 纯状态栏 / 平台横幅 / 倒计时 / UI 按钮行。 */
     private fun isUiNoiseLine(line: String): Boolean =

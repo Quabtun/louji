@@ -26,6 +26,9 @@ data class AppSettings(
     val backupReminderEnabled: Boolean = true,
     val lastBackupAt: Long = 0L,
     val autoSaveOrders: Boolean = true,
+    // --- 工作区域锁定（防止重名地址跨区/跨市漂移） ---
+    val workCity: String = "",
+    val workDistrict: String = "",
     // --- 简化模式功能显隐（默认全部隐藏非高频项，仅 UI 开关，不动数据） ---
     val showBuildingTab: Boolean = false,
     val showInsightsTab: Boolean = false,
@@ -53,6 +56,8 @@ class SettingsStore(private val context: Context) {
                 backupReminderEnabled = preferences[BACKUP_REMINDER_ENABLED] ?: true,
                 lastBackupAt = preferences[LAST_BACKUP_AT] ?: 0L,
                 autoSaveOrders = preferences[AUTO_SAVE_ORDERS] ?: true,
+                workCity = preferences[WORK_CITY].orEmpty(),
+                workDistrict = preferences[WORK_DISTRICT].orEmpty(),
                 showBuildingTab = preferences[SHOW_BUILDING_TAB] ?: false,
                 showInsightsTab = preferences[SHOW_INSIGHTS_TAB] ?: false,
                 showQuickSaveBar = preferences[SHOW_QUICK_SAVE_BAR] ?: true,
@@ -91,6 +96,14 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit { it[AUTO_SAVE_ORDERS] = enabled }
     }
 
+    /** 工作城市/区县锁定；空字符串表示不限制。 */
+    suspend fun setWorkRegion(city: String, district: String) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[WORK_CITY] = city.trim().take(20)
+            preferences[WORK_DISTRICT] = district.trim().take(20)
+        }
+    }
+
     suspend fun setShowBuildingTab(enabled: Boolean) {
         context.settingsDataStore.edit { it[SHOW_BUILDING_TAB] = enabled }
     }
@@ -127,6 +140,8 @@ class SettingsStore(private val context: Context) {
         val BACKUP_REMINDER_ENABLED = booleanPreferencesKey("backup_reminder_enabled")
         val LAST_BACKUP_AT = longPreferencesKey("last_backup_at")
         val AUTO_SAVE_ORDERS = booleanPreferencesKey("auto_save_orders")
+        val WORK_CITY = stringPreferencesKey("work_city")
+        val WORK_DISTRICT = stringPreferencesKey("work_district")
         val SHOW_BUILDING_TAB = booleanPreferencesKey("show_building_tab")
         val SHOW_INSIGHTS_TAB = booleanPreferencesKey("show_insights_tab")
         val SHOW_QUICK_SAVE_BAR = booleanPreferencesKey("show_quick_save_bar")
