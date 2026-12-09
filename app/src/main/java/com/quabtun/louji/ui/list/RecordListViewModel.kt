@@ -24,6 +24,7 @@ import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TrustListCounts
 import com.quabtun.louji.model.MediaDraft
 import com.quabtun.louji.util.ClipboardOrderParser
+import com.quabtun.louji.util.OcrLayoutAnalyzer
 import com.quabtun.louji.util.ParsedOrder
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -320,10 +321,12 @@ class RecordListViewModel(
             try {
                 val ocr = runCatching { recognizer.analyze(uri) }
                     .getOrElse { com.quabtun.louji.data.OcrResult(errorReason = "无法读取图片文件") }
+                // 先按空间布局剔除骑手页头部/导航等噪声，再解析订单正文。
+                val layout = OcrLayoutAnalyzer.analyze(ocr)
                 val parsed: ParsedOrder = if (ocr.rawText.isBlank()) {
                     ParsedOrder()
                 } else {
-                    ClipboardOrderParser.parse(ocr.rawText)
+                    ClipboardOrderParser.parse(layout.coreText.ifBlank { ocr.rawText })
                 }
                 if (parsed.isEmpty) {
                     _quickEvent.value = QuickSaveEvent.Fallback(
@@ -343,6 +346,7 @@ class RecordListViewModel(
                     rawText = ocr.rawText,
                     preImportedMedia = media,
                     trustList = _trustList.value,
+                    referenceLandmarks = layout.miniMapLandmarks,
                 )
                 _quickEvent.value = QuickSaveEvent.Saved(
                     recordId = saved.recordId,

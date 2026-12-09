@@ -54,4 +54,30 @@ class AddressRegionCheckTest {
         assertFalse(declares("某巷 12号一单元", "珠海市"))
         assertFalse(declares("", "珠海市"))
     }
+
+    @Test
+    fun gpsAnchorOnlyAppliesWhenWorkCityMatchesCachedCity() {
+        // 未设置工作城市：沿用原 GPS 行为。
+        assertTrue(AddressGeocoder.shouldApplyGpsAnchor(null, "珠海"))
+        assertTrue(AddressGeocoder.shouldApplyGpsAnchor("", "珠海"))
+        assertTrue(AddressGeocoder.shouldApplyGpsAnchor("   ", "珠海"))
+        // 工作城市与缓存城市同城（含/不含「市」后缀）。
+        assertTrue(AddressGeocoder.shouldApplyGpsAnchor("珠海市", "珠海"))
+        assertTrue(AddressGeocoder.shouldApplyGpsAnchor("珠海", "珠海市"))
+        assertTrue(AddressGeocoder.shouldApplyGpsAnchor("广州市", "广州"))
+        // 跨城：旧 GPS 坐标不得参与 80km 过滤与距离排序。
+        assertFalse(AddressGeocoder.shouldApplyGpsAnchor("珠海市", "广州市"))
+        assertFalse(AddressGeocoder.shouldApplyGpsAnchor("广州市", "珠海市"))
+        // 设置了工作城市但还没有 GPS 缓存城市：不能拿过期坐标当锚点。
+        assertFalse(AddressGeocoder.shouldApplyGpsAnchor("珠海市", null))
+        assertFalse(AddressGeocoder.shouldApplyGpsAnchor("珠海市", ""))
+    }
+
+    @Test
+    fun workDistrictAcceptsBareNameAndFullName() {
+        assertTrue(AddressGeocoder.matchesWorkDistrict("香洲区", "香洲"))
+        assertTrue(AddressGeocoder.matchesWorkDistrict("香洲", "香洲区"))
+        assertFalse(AddressGeocoder.matchesWorkDistrict("金湾区", "香洲区"))
+        assertTrue("未设置区县时一律通过", AddressGeocoder.matchesWorkDistrict("金湾区", null))
+    }
 }

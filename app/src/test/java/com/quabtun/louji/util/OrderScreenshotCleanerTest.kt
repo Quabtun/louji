@@ -149,4 +149,28 @@ class OrderScreenshotCleanerTest {
             OrderScreenshotCleaner.stripSplitDistanceNoise("某巷 43号一单元"),
         )
     }
+
+    @Test
+    fun splitDistanceCleaningKeepsLegitDoorplateAndDropsStrayUnit() {
+        // v2.7.3 Medium：无空格黏连时数字与单位都要清掉。
+        assertEquals(
+            "清风巷 43号一单元",
+            OrderScreenshotCleaner.stripSplitDistanceNoise("488清风巷m43号一单元"),
+        )
+        // 行尾孤立单位（`m`）必须清掉，不能残留。
+        assertEquals(
+            "清风巷",
+            OrderScreenshotCleaner.stripSplitDistanceNoise("488清风巷 m"),
+        )
+        // 英文字母楼栋后缀不是距离单位，必须原样保留。
+        assertEquals(
+            "102号楼 M座",
+            OrderScreenshotCleaner.stripSplitDistanceNoise("102号楼 M座"),
+        )
+        // 合法门牌前缀不得被当距离剥掉。
+        assertEquals(
+            "102号楼 3单元",
+            OrderScreenshotCleaner.stripSplitDistanceNoise("102号楼 3单元"),
+        )
+    }
 }

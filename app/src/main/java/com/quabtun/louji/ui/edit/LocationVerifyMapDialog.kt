@@ -14,11 +14,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -121,12 +123,19 @@ fun LocationVerifyMapDialog(
     var primaryAddress by remember { mutableStateOf("") }
     var resolving by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
-    var manualLocked by remember { mutableStateOf(false) }
+    // 已有地址时先锁定原名，避免打开弹窗的首次逆地理就把用户输入覆盖掉；空白新建则自动填。
+    var manualLocked by remember { mutableStateOf(initialLocation.isNotBlank()) }
     var panelCollapsed by rememberSaveable { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var reverseJob by remember { mutableStateOf<Job?>(null) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
+    var locateJob by remember { mutableStateOf<Job?>(null) }
     var reverseSeq by remember { mutableStateOf(0L) }
+    var dragDownX by remember { mutableStateOf(0f) }
+    var dragDownY by remember { mutableStateOf(0f) }
+    val touchSlop = remember(context) {
+        android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    }
 
     fun applyCoordinates(lat: Double, lng: Double, animate: Boolean = true) {
         val aMap = runCatching { mapView?.map }.getOrNull() ?: return
@@ -280,11 +289,23 @@ fun LocationVerifyMapDialog(
         }
     }
 
-    // 拖动开始即解除手动锁定，位置名称恢复跟随针尖。
+    // 真实手势拖动才解锁：程序化 animateCamera（定位/寻址/缩放）不会走 touch 回调。
     LaunchedEffect(mapView, mapReady) {
         val aMap = runCatching { mapView?.map }.getOrNull() ?: return@LaunchedEffect
-        aMap.setOnMapTouchListener {
-            if (manualLocked) manualLocked = false
+        aMap.setOnMapTouchListener { event ->
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    dragDownX = event.x
+                    dragDownY = event.y
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    if (manualLocked) {
+                        val dx = event.x - dragDownX
+                        val dy = event.y - dragDownY
+                        if (dx * dx + dy * dy > touchSlop * touchSlop) manualLocked = false
+                    }
+                }
+            }
         }
     }
 
@@ -292,6 +313,7 @@ fun LocationVerifyMapDialog(
         onDispose {
             reverseJob?.cancel()
             searchJob?.cancel()
+            locateJob?.cancel()
         }
     }
 
@@ -367,7 +389,11 @@ fun LocationVerifyMapDialog(
                                 label = "回到当前定位",
                                 tag = "verify_map_locate",
                                 onClick = {
-                                    scope.launch {
+                                    // 主动跳转：取消在途逆地理/寻址，解锁并清错，再移动相机刷新地址。
+                                    reverseJob?.cancel()
+                                    searchJob?.cancel()
+                                    locateJob?.cancel()
+                                    locateJob = scope.launch {
                                         val current = runCatching {
                                             LocationHelper.currentPlace(context.applicationContext)
                                         }.getOrNull()
@@ -379,7 +405,14 @@ fun LocationVerifyMapDialog(
                                             else -> null
                                         }
                                         if (coordinates != null) {
+                                            manualLocked = false
+                                            errorText = null
                                             applyCoordinates(coordinates.first, coordinates.second)
+                                            scheduleReverse(
+                                                coordinates.first,
+                                                coordinates.second,
+                                                immediate = false,
+                                            )
                                         } else {
                                             errorText = "未能获取当前位置"
                                         }
@@ -440,6 +473,13 @@ fun LocationVerifyMapDialog(
                     ) { Text(if (panelCollapsed) "展开面板" else "缩小面板") }
                 }
                 if (!panelCollapsed) {
+                    // 面板限高 + 内部滚动：保证地图区至少留出可拖动高度，软键盘弹起也不裁切输入与按钮。
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
                     OutlinedTextField(
                         value = locationText,
                         onValueChange = {
@@ -530,6 +570,7 @@ fun LocationVerifyMapDialog(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    }
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -549,7 +590,15 @@ fun LocationVerifyMapDialog(
                                 errorText = "地图尚未就绪，请稍后再试"
                                 return@Button
                             }
-                            val name = locationText.trim().ifBlank { primaryAddress.trim() }
+                            val name = locationText.trim()
+                                .ifBlank { primaryAddress.trim() }
+                                .ifBlank { initialLocation.trim() }
+                            if (name.isBlank()) {
+                                // 绝不把空字符串回写草稿（会把用户已填位置清空）。
+                                errorText = "请填写位置名称或拖动地图识别地址"
+                                panelCollapsed = false
+                                return@Button
+                            }
                             onConfirm(name.take(60), lat, lng)
                         },
                         modifier = Modifier

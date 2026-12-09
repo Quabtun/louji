@@ -16,6 +16,9 @@ import com.amap.api.services.help.InputtipsQuery
 import com.quabtun.louji.BuildConfig
 import com.quabtun.louji.data.ai.LocalPrivacyRedactor
 import java.util.Locale
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.math.asin
 import kotlin.math.cos
@@ -152,6 +155,8 @@ class AddressGeocoder(context: Context) {
         val effectiveCity = configuredCity ?: city
         val queryCity = effectiveCity.orEmpty()
         val strictRegion = !configuredCity.isNullOrBlank() || !configuredDistrict.isNullOrBlank()
+        // 工作城市与本机 GPS 不同城时，旧 GPS 坐标不能用于 80km 过滤或距离排序。
+        val useGpsAnchor = shouldApplyGpsAnchor(configuredCity, cachedCity)
 
         // 步骤 2.5：小地图公开参照地标 → 交叉锚点（最多取 2 个，平均坐标）。
         val miniMapAnchor = resolveLandmarkAnchor(
@@ -183,7 +188,15 @@ class AddressGeocoder(context: Context) {
                 if (BuildConfig.HAS_AMAP_KEY) {
                     val attempts: List<suspend () -> ResolvedLocation?> = if (streetAddress) {
                         listOf(
-                            { amapGeocode(query, queryCity, configuredDistrict, miniMapAnchor) },
+                            {
+                                amapGeocode(
+                                    query,
+                                    queryCity,
+                                    configuredDistrict,
+                                    miniMapAnchor,
+                                    useGpsAnchor,
+                                )
+                            },
                             {
                                 amapInputtips(
                                     query,
@@ -191,6 +204,7 @@ class AddressGeocoder(context: Context) {
                                     cityLimit = queryCity.isNotEmpty(),
                                     district = configuredDistrict,
                                     anchor = miniMapAnchor,
+                                    allowGpsAnchor = useGpsAnchor,
                                 )
                             },
                         )
@@ -203,14 +217,25 @@ class AddressGeocoder(context: Context) {
                                     cityLimit = queryCity.isNotEmpty(),
                                     district = configuredDistrict,
                                     anchor = miniMapAnchor,
+                                    allowGpsAnchor = useGpsAnchor,
                                 )
                             },
-                            { amapGeocode(query, queryCity, configuredDistrict, miniMapAnchor) },
+                            {
+                                amapGeocode(
+                                    query,
+                                    queryCity,
+                                    configuredDistrict,
+                                    miniMapAnchor,
+                                    useGpsAnchor,
+                                )
+                            },
                         )
                     }
                     for (attempt in attempts) {
                         val found = attempt()
-                        if (found != null && isWithinReasonableRange(found, query)) {
+                        if (found != null &&
+                            isWithinReasonableRange(found, query, effectiveCity, useGpsAnchor)
+                        ) {
                             val withCity = found.withCity(found.city ?: effectiveCity)
                             // 小地图交叉校验：偏离地标锚点 >3km 的命中降级为弱候选。
                             if (miniMapAnchor != null &&
@@ -229,9 +254,6 @@ class AddressGeocoder(context: Context) {
                         if (queryCity.isNotEmpty()) cityLimitedMiss = true
                     }
                 }
-                androidGeocode(query)?.let { resolved ->
-                    if (isWithinReasonableRange(resolved, query)) return@withContext resolved
-                }
             }
         }
 
@@ -241,8 +263,16 @@ class AddressGeocoder(context: Context) {
                 for (candidate in candidates.take(2)) {
                     val combo = listOfNotNull(configuredDistrict, landmark, candidate)
                         .joinToString(" ")
-                    val found = amapGeocode(combo, queryCity, configuredDistrict, miniMapAnchor)
-                        ?.takeIf { isWithinReasonableRange(it, combo) }
+                    val found = amapGeocode(
+                        combo,
+                        queryCity,
+                        configuredDistrict,
+                        miniMapAnchor,
+                        useGpsAnchor,
+                    )
+                        ?.takeIf {
+                            isWithinReasonableRange(it, combo, effectiveCity, useGpsAnchor)
+                        }
                     if (found != null && distanceMeters(
                             miniMapAnchor.first,
                             miniMapAnchor.second,
@@ -269,10 +299,31 @@ class AddressGeocoder(context: Context) {
                 cityLimit = false,
                 district = configuredDistrict,
                 anchor = miniMapAnchor,
+                allowGpsAnchor = useGpsAnchor,
             )
-                ?.takeIf { isWithinReasonableRange(it, fallbackKeyword) }
+                ?.takeIf { isWithinReasonableRange(it, fallbackKeyword, effectiveCity, useGpsAnchor) }
                 ?.let { return@withContext it }
         }
+
+        // 步骤 5：系统 Geocoder 兜底（仅在 AMap 完全未命中时）。
+        // 同样必须过工作城市/区县与 80km/小地图校验，绝不绕过区域限制。
+        for (candidate in candidates) {
+            val resolved = androidGeocode(candidate, effectiveCity, configuredDistrict) ?: continue
+            if (!isWithinReasonableRange(resolved, candidate, effectiveCity, useGpsAnchor)) continue
+            if (miniMapAnchor != null &&
+                distanceMeters(
+                    miniMapAnchor.first,
+                    miniMapAnchor.second,
+                    resolved.latitude,
+                    resolved.longitude,
+                ) > MINI_MAP_ANCHOR_MAX_METERS
+            ) {
+                if (weakFallback == null) weakFallback = resolved
+                continue
+            }
+            return@withContext resolved
+        }
+        if (weakFallback != null) return@withContext weakFallback
         null
     }
 
@@ -351,6 +402,7 @@ class AddressGeocoder(context: Context) {
         cityLimit: Boolean,
         district: String? = null,
         anchor: Pair<Double, Double>? = null,
+        allowGpsAnchor: Boolean = true,
     ): ResolvedLocation? = withTimeoutOrNull(GEO_TIMEOUT_MS) {
         suspendCancellableCoroutine { continuation ->
             var inputtips: Inputtips? = null
@@ -388,7 +440,7 @@ class AddressGeocoder(context: Context) {
                                     )
                                 }
                             }
-                        pickNearest(pois, anchor)?.let {
+                        pickNearest(pois, anchor, allowGpsAnchor)?.let {
                             ResolvedLocation(
                                 latitude = it.second,
                                 longitude = it.third,
@@ -420,6 +472,7 @@ class AddressGeocoder(context: Context) {
         city: String,
         district: String? = null,
         anchor: Pair<Double, Double>? = null,
+        allowGpsAnchor: Boolean = true,
     ): ResolvedLocation? = withTimeoutOrNull(GEO_TIMEOUT_MS) {
         suspendCancellableCoroutine { continuation ->
             var search: GeocodeSearch? = null
@@ -462,7 +515,7 @@ class AddressGeocoder(context: Context) {
                                             )
                                         }
                                     }
-                                    .let { pickNearest(it, anchor) }
+                                    .let { pickNearest(it, anchor, allowGpsAnchor) }
                                     ?.let {
                                         ResolvedLocation(
                                             latitude = it.second,
@@ -491,11 +544,58 @@ class AddressGeocoder(context: Context) {
     // ---------------------------------------------------------------------------------------------
     // 系统 Geocoder 兜底：拿到坐标后统一转 GCJ-02（境外原样保留）。
     // ---------------------------------------------------------------------------------------------
-    private fun androidGeocode(address: String): ResolvedLocation? = runCatching {
+    /**
+     * 系统 Geocoder：拿到坐标后统一转 GCJ-02（境外原样保留）。
+     * 必须按工作城市/区县校验：模拟器或异地环境下系统库常返回外市同名地点。
+     *
+     * [Geocoder.getFromLocationName] 是**阻塞且不可中断**的调用（内部可能走网络）。
+     * 协程超时无法放弃它，必须用独立的单线程池 + `Future.get(timeout)` 做硬超时：
+     * 超时后立即放弃该任务返回 null，绝不让保存链路无限等待。
+     */
+    private suspend fun androidGeocode(
+        address: String,
+        expectedCity: String?,
+        expectedDistrict: String?,
+    ): ResolvedLocation? = withContext(Dispatchers.IO) {
+        val task = ANDROID_GEOCODE_POOL.submit<ResolvedLocation?> {
+            androidGeocodeBlocking(address, expectedCity, expectedDistrict)
+        }
+        runCatching {
+            task.get(ANDROID_GEOCODE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        }.getOrElse {
+            task.cancel(true)
+            null
+        }
+    }
+
+    private fun androidGeocodeBlocking(
+        address: String,
+        expectedCity: String?,
+        expectedDistrict: String?,
+    ): ResolvedLocation? = runCatching {
         if (!Geocoder.isPresent()) return@runCatching null
         Geocoder(appContext, Locale.CHINA)
-            .getFromLocationName(address, 1)
-            ?.firstOrNull()
+            .getFromLocationName(address, 5)
+            ?.firstOrNull { item ->
+                val cityCore = expectedCity?.trim()?.removeSuffix("市")?.takeIf { it.isNotEmpty() }
+                val district = expectedDistrict?.trim()?.takeIf { it.isNotEmpty() }
+                val addressLine = runCatching { item.getAddressLine(0) }.getOrNull().orEmpty()
+                val cityText = listOfNotNull(item.locality, item.adminArea, addressLine)
+                    .joinToString(" ")
+                if (cityCore != null &&
+                    listOfNotNull(item.locality, item.adminArea, addressLine)
+                        .any { it.trim().isNotEmpty() } &&
+                    !cityText.contains(cityCore)
+                ) {
+                    return@firstOrNull false
+                }
+                if (district != null) {
+                    val districtText =
+                        listOfNotNull(item.subLocality, addressLine).joinToString(" ")
+                    if (!matchesWorkDistrict(districtText, district)) return@firstOrNull false
+                }
+                true
+            }
             ?.let { item ->
                 val gcj = CoordinateConverter.wgs84ToGcj02(item.latitude, item.longitude)
                 ResolvedLocation(
@@ -675,14 +775,19 @@ class AddressGeocoder(context: Context) {
         )
     }.getOrDefault(ReverseGeocodeResult("", emptyList()))
 
-    /** 多条有效 POI 时选距离参照锚点最近的一条：优先小地图锚点，其次本机锚点。 */
+    /**
+     * 多条有效 POI 时选距离参照锚点最近的一条。
+     * 优先小地图锚点；仅当 GPS 锚点与当前工作城市同城（[allowGpsAnchor]）时才回落到本机坐标，
+     * 否则取第一条——避免用户在外地出差、本机 GPS 属旧城时把结果排序到几百公里外。
+     */
     private fun pickNearest(
         pois: List<Triple<String?, Double, Double>>,
         anchorOverride: Pair<Double, Double>? = null,
+        allowGpsAnchor: Boolean = true,
     ): Triple<String?, Double, Double>? {
         if (pois.isEmpty()) return null
-        val refLat = anchorOverride?.first ?: anchorLat
-        val refLng = anchorOverride?.second ?: anchorLng
+        val refLat = anchorOverride?.first ?: anchorLat.takeIf { allowGpsAnchor }
+        val refLng = anchorOverride?.second ?: anchorLng.takeIf { allowGpsAnchor }
         if (refLat == null || refLng == null || pois.size == 1) return pois.first()
         return pois.minByOrNull { distanceMeters(refLat, refLng, it.second, it.third) }
             ?: pois.first()
@@ -690,10 +795,18 @@ class AddressGeocoder(context: Context) {
 
     /**
      * 跨城过滤：已知锚点时，超过 80km 的命中视为同名/市政级误匹配。
-     * 豁免：原地址本身明确写了其他省/市名（如「北京市朝阳区…」），说明用户就是要查异地地址。
+     * 豁免 1：原地址本身明确写了其他省/市名（用户就是要查异地地址）。
+     * 豁免 2：[useGpsAnchor] 为 false（工作城市与本机 GPS 不同城）时完全跳过 80km 拦截，
+     *         否则跨城工作会因旧 GPS 把本城合法结果全部误杀。
      */
-    private fun isWithinReasonableRange(resolved: ResolvedLocation, query: String): Boolean {
-        if (declaresOtherRegion(query, cachedCity)) return true
+    private fun isWithinReasonableRange(
+        resolved: ResolvedLocation,
+        query: String,
+        effectiveCity: String?,
+        useGpsAnchor: Boolean,
+    ): Boolean {
+        if (declaresOtherRegion(query, effectiveCity)) return true
+        if (!useGpsAnchor) return true
         val anchorLat = anchorLat ?: return true
         val anchorLng = anchorLng ?: return true
         return distanceMeters(
@@ -730,6 +843,18 @@ class AddressGeocoder(context: Context) {
         const val GEO_TIMEOUT_MS = 5_000L
         const val CITY_HINT_TIMEOUT_MS = 4_000L
 
+        /**
+         * 系统 Geocoder 兜底的硬超时。它内部是阻塞网络调用，超时后线程仍可能继续跑完，
+         * 但调用方会立即拿到 null 继续走保存流程，绝不让入库卡住。
+         */
+        const val ANDROID_GEOCODE_TIMEOUT_MS = 2_500L
+
+        /** 系统 Geocoder 专用单线程池：阻塞调用超时后直接丢弃，避免拖住共享 IO 线程。 */
+        private val ANDROID_GEOCODE_POOL: ExecutorService =
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "android-geocoder").apply { isDaemon = true }
+            }
+
         /** 逆地理查询半径与语义阈值。 */
         const val AOI_MAX_DISTANCE_METERS = 60f
         const val ROAD_MAX_DISTANCE_METERS = 60f
@@ -740,15 +865,29 @@ class AddressGeocoder(context: Context) {
         const val MINI_MAP_ANCHOR_MAX_METERS = 3_000.0
 
         /**
+         * 工作城市与本机 GPS 缓存城市是否同城；决定能否用旧 GPS 坐标做 80km 过滤与距离排序。
+         * 未设置工作城市时沿用原 GPS 行为；设置了但与缓存城市不同 → 视为外城，禁用 GPS 锚点。
+         */
+        internal fun shouldApplyGpsAnchor(workCity: String?, cachedCity: String?): Boolean {
+            val work = workCity?.trim()?.removeSuffix("市")?.takeIf { it.isNotEmpty() } ?: return true
+            val cached = cachedCity?.trim()?.removeSuffix("市")?.takeIf { it.isNotEmpty() }
+                ?: return false
+            return cached.contains(work) || work.contains(cached)
+        }
+
+        /**
          * 工作区县匹配：去末尾「区/县/市/镇」后做包含判断；workDistrict 为空时一律通过。
          */
         internal fun matchesWorkDistrict(candidateText: String?, workDistrict: String?): Boolean {
             val district = workDistrict?.trim()?.takeIf { it.isNotEmpty() } ?: return true
             val candidate = candidateText?.trim()?.takeIf { it.isNotEmpty() } ?: return false
             val districtCore = district.trimEnd('区', '县', '市', '镇').trim()
-            val candidateCore = candidate.replace(Regex("""[区县市镇]"""), "")
+            val candidateCore = candidate.replace(ADMIN_UNIT_SUFFIX, "")
             return districtCore.isNotEmpty() && candidateCore.contains(districtCore)
         }
+
+        /** 行政区后缀（顶层常量，避免每次调用新建 Regex）。 */
+        private val ADMIN_UNIT_SUFFIX = Regex("""[区县市镇]""")
 
         /** 锚点到命中点的最大可信距离：超过 80km 视为跨城误匹配。 */
         const val MAX_ANCHOR_DISTANCE_METERS = 80_000.0

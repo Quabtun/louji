@@ -315,6 +315,13 @@ private fun BoxScope.MapCanvas(
     var mapBearing by remember { mutableStateOf(0f) }
     var mapCenter by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var syncingPerspective by remember { mutableStateOf(false) }
+    // 真实手势拖动判定：只有位移超过系统 touchSlop 才算用户拖动（用于解锁位置名称）。
+    var userDraggingAdjustMap by remember { mutableStateOf(false) }
+    var dragDownX by remember { mutableStateOf(0f) }
+    var dragDownY by remember { mutableStateOf(0f) }
+    val touchSlop = remember(context) {
+        android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    }
     val deviceAzimuth = rememberDeviceAzimuth(context, lifecycleOwner)
     val isAdjusting = ui.adjustingLocation != null
     // 拖动模式锚点：规格口径 = (topBarHeightPx + (canvasHeightPx - adjustCardHeightPx)) / 2。
@@ -394,6 +401,7 @@ private fun BoxScope.MapCanvas(
                     setOnPOIClickListener(null)
                     setOnCameraChangeListener(null)
                     setOnMyLocationChangeListener(null)
+                    setOnMapTouchListener(null)
                     isMyLocationEnabled = false
                 }
             }
@@ -476,6 +484,7 @@ private fun BoxScope.MapCanvas(
                     viewModel.onAdjustCameraMoving(
                         position.target.latitude,
                         position.target.longitude,
+                        fromUserDrag = userDraggingAdjustMap,
                     )
                 }
                 if (syncingPerspective) return
@@ -497,6 +506,8 @@ private fun BoxScope.MapCanvas(
                         position.target.longitude,
                     )
                 }
+                // 一次相机动作结束，复位「真实拖动」标记，避免后续程序化移动被误判为用户拖动。
+                userDraggingAdjustMap = false
             }
         })
         aMap.setOnMarkerClickListener { marker ->
@@ -553,6 +564,27 @@ private fun BoxScope.MapCanvas(
             val name = poi.name?.trim().orEmpty()
             if (point != null && name.isNotEmpty()) {
                 viewModel.onPoiClick(name, point.latitude, point.longitude)
+            }
+        }
+        aMap.setOnMapTouchListener { event ->
+            // 只有真实手势拖动才解锁位置名称；程序化 animateCamera/缩放/寻址不会走这里。
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    dragDownX = event.x
+                    dragDownY = event.y
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    if (!userDraggingAdjustMap) {
+                        val dx = event.x - dragDownX
+                        val dy = event.y - dragDownY
+                        if (dx * dx + dy * dy > touchSlop * touchSlop) {
+                            userDraggingAdjustMap = true
+                            if (viewModel.ui.value.adjustingLocation != null) {
+                                viewModel.unlockAdjustLocationByUserDrag()
+                            }
+                        }
+                    }
+                }
             }
         }
         aMap.setOnMapLoadedListener { mapLoaded = true }

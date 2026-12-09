@@ -172,27 +172,38 @@ object OrderScreenshotCleaner {
         .trim()
         .trim('，', ',', '。', '；', ';')
 
-    /** 行首距离数字（紧跟汉字，如 `488某巷`）。 */
-    private val SPLIT_DISTANCE_LEAD = Regex("""^\s*\d{2,4}(?:\.\d+)?\s*(?=[\u4e00-\u9fa5])""")
-
-    /** 被空白/汉字夹住的孤立距离单位（如 `某巷 m 43号`）。 */
-    private val ISOLATED_UNIT = Regex("""(?<=[\u4e00-\u9fa5\s])(?:m|M|km|KM)(?=[\s\d\u4e00-\u9fa5]|$)""")
+    /**
+     * 行首距离数字（紧跟汉字，如 `488清风巷`）。
+     * 负向前瞻排除合法门牌/楼栋量词：`102号楼`、`43号一单元`、`3栋`、`5单元` 等不得被当作距离剥掉。
+     */
+    private val SPLIT_DISTANCE_LEAD = Regex(
+        """^\s*\d{2,4}(?:\.\d+)?\s*(?=(?![号栋幢座楼层室巷弄期院村组]|单元)[\u4e00-\u9fa5])""",
+    )
 
     /**
-     * 清理 OCR 错位造成的拆分距离残留：`488某巷 m 43号一单元` → `某巷 43号一单元`。
-     * 只有「行首 2–4 位数字紧跟汉字」且「行内存在孤立距离单位」时才同时移除两者，
-     * 避免误伤正常门牌（如 `43号一单元`）。
+     * 孤立距离单位（如 `某巷 m 43号`）。
+     * 排除英文字母楼栋后缀：`M座`、`M栋`、`M单元`、`M楼`、`M区`、`M期` 是楼栋标识，不是米。
+     */
+    private val ISOLATED_UNIT = Regex(
+        """(?<=[\u4e00-\u9fa5\s])(?:m|M|km|KM)(?=(?![座栋幢楼层室区期]|单元)(?:[\s\d\u4e00-\u9fa5]|$))""",
+    )
+
+    /** 多空格收敛（顶层常量，避免每次调用新建）。 */
+    private val MULTI_SPACE = Regex("""\s{2,}""")
+
+    /**
+     * 清理 OCR 错位造成的拆分距离残留：`488清风巷 m 43号一单元` → `清风巷 43号一单元`。
+     * 只有「行首 2–4 位数字紧跟汉字（且不是门牌量词）」且「行内存在孤立距离单位」时才同时移除两者；
+     * 孤立单位支持无空格黏连（`488清风巷m43号`）与行尾残留（`488清风巷 m`）。
      */
     fun stripSplitDistanceNoise(value: String): String {
         var text = value
         val lead = SPLIT_DISTANCE_LEAD.find(text)
-        // 只有「行首数字紧跟汉字」且「行内还有孤立距离单位」才是 OCR 拆分错位；
-        // 标准的 `488 m 某巷` 交给 DISTANCE_LINE_PREFIX 处理，这里不动。
         if (lead != null && ISOLATED_UNIT.containsMatchIn(text)) {
             text = text.removeRange(lead.range)
-            text = text.replace(Regex("""\s+(?:m|M|km|KM)\s+"""), " ")
+            text = ISOLATED_UNIT.replace(text, " ")
         }
-        return text.replace(Regex("""\s{2,}"""), " ")
+        return text.replace(MULTI_SPACE, " ").trim()
     }
 
     /** 纯状态栏 / 平台横幅 / 倒计时 / UI 按钮行。 */

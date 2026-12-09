@@ -309,8 +309,36 @@ class MapModelsTest {
         val selected = state.copy(editedLocation = "某广场", manualTextLocked = true)
         assertEquals("某广场", selected.editedLocation)
         assertTrue(selected.manualTextLocked)
-        // 空候选名不应改变任何东西（对应 VM 里的 early return 语义）。
-        assertEquals(selected, selected.copy(editedLocation = selected.editedLocation))
+        // 点选后即使逆地理再次返回，也不会覆盖用户刚选定的名称。
+        val afterReverse = selected.applyReverseResult(
+            primaryAddress = "清风巷 43号一单元",
+            candidates = listOf("清风巷 43号一单元", "某小学"),
+        )
+        assertEquals("点选名称不被逆地理覆盖", "某广场", afterReverse.editedLocation)
+        assertEquals("针尖地址照常刷新", "清风巷 43号一单元", afterReverse.resolvedAddress)
+        assertEquals(listOf("清风巷 43号一单元", "某小学"), afterReverse.candidateAddresses)
+        assertFalse(afterReverse.resolvingAddress)
+    }
+
+    @Test
+    fun programmaticCameraMoveKeepsLockWhileUserDragUnlocks() {
+        // v2.7.3 High：程序化镜头移动（定位回中/跳转）不得误解锁用户手写名称。
+        val locked = newAdjustLocationState(42L, "阳光花园 3栋", 31.2304, 121.4737)
+        assertTrue("进入调整态默认锁定原记录名", locked.manualTextLocked)
+        val afterProgrammatic = locked.copy(isDragging = true)
+        val keptLock = afterProgrammatic.applyReverseResult(
+            primaryAddress = "清风巷 43号一单元",
+            candidates = listOf("清风巷 43号一单元"),
+        )
+        assertEquals("程序化移动后仍保留用户手写名称", "阳光花园 3栋", keptLock.editedLocation)
+
+        // 真实用户拖动 → 解锁 → 名称跟随针尖。
+        val afterUserDrag = locked.copy(isDragging = true, manualTextLocked = false)
+        val followed = afterUserDrag.applyReverseResult(
+            primaryAddress = "清风巷 43号一单元",
+            candidates = listOf("清风巷 43号一单元"),
+        )
+        assertEquals("用户拖动后名称跟随针尖", "清风巷 43号一单元", followed.editedLocation)
     }
 
     @Test

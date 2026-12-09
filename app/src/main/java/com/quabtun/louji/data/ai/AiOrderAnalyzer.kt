@@ -396,6 +396,7 @@ location、roomNo、floor、phoneTail、gender、noStairs、doorIntact、canOpen
 - noStairs：YES=免爬/不用爬/有电梯，NO=要爬楼，UNKNOWN=不确定。
 - doorIntact：INTACT（完好）/ DAMAGED（损坏）/ NO_DOOR（没有门）/ null。
 - canOpenFromAbove：仅门完好时填写 CAN_OPEN（能开门）/ CANNOT_OPEN（不能开门）/ COME_DOWN（门好但下来拿）/ null。
+- noStairs=YES（免爬）时门状态整体隐藏，doorIntact 与 canOpenFromAbove 必须同时返回 null。
 - willComeDown：YES=会下楼拿，NO / UNKNOWN。
 - trustList：WHITELIST / BLACKLIST，仅在明确出现黑名单/拉黑/避雷/差评恶意 或 白名单/好客户 时填写，否则 null。
 - climbNote：与爬楼/电梯/刷卡相关的原因。
@@ -418,8 +419,8 @@ location、roomNo、floor、phoneTail、gender、noStairs、doorIntact、canOpen
 输出：{"location":"老小区","roomNo":"1804","floor":"6","phoneTail":"4821","gender":"FEMALE","noStairs":"NO","doorIntact":null,"canOpenFromAbove":null,"willComeDown":null,"trustList":null,"climbNote":"无电梯要爬楼","remark":"放门口别敲门","mapLandmarks":[]}
 
 示例 2：
-输入：「某公寓 B 座 7 楼 702，电梯直达，门损坏，会下楼拿，黑名单，差评」
-输出：{"location":"某公寓 B 座","roomNo":"702","floor":"7","phoneTail":null,"gender":null,"noStairs":"YES","doorIntact":"DAMAGED","canOpenFromAbove":null,"willComeDown":"YES","trustList":"BLACKLIST","climbNote":null,"remark":"差评","mapLandmarks":[]}
+输入：「某公寓 B 座 7 楼 702，电梯直达，会下楼拿，黑名单，差评」
+输出：{"location":"某公寓 B 座","roomNo":"702","floor":"7","phoneTail":null,"gender":null,"noStairs":"YES","doorIntact":null,"canOpenFromAbove":null,"willComeDown":"YES","trustList":"BLACKLIST","climbNote":null,"remark":"差评","mapLandmarks":[]}
 
 示例 3（骑手订单页：忽略商家/左栏距离/货品，结合小地图）：
 输入：「[小地图周边参照]

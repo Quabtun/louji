@@ -31,6 +31,7 @@ import com.quabtun.louji.util.BuildingCategoryClassifier
 import com.quabtun.louji.util.ClipboardOrderParser
 import com.quabtun.louji.util.FloorAutoFill
 import com.quabtun.louji.util.FloorDecision
+import com.quabtun.louji.util.OcrLayoutAnalyzer
 import com.quabtun.louji.util.ParsedOrder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -868,7 +869,11 @@ class RecordEditViewModel(
                 _ui.update { it.copy(aiAnalyzing = false) }
 
                 // AI 失败/未配置：复用刚才那次 OCR 文本走本地解析，不再重跑 OCR。
-                val parsed = ClipboardOrderParser.parse(ocr.rawText)
+                // 先用空间布局分析裁出订单核心区并取小地图公开地标，纯文本也能精准取名。
+                val layout = OcrLayoutAnalyzer.analyze(ocr)
+                val parsed = ClipboardOrderParser.parse(
+                    layout.coreText.ifBlank { ocr.rawText },
+                )
                 if (parsed.isEmpty) {
                     val reason = (aiOutcome as? AiAnalyzeOutcome.Failed)?.reason
                     _ui.update {
@@ -889,6 +894,7 @@ class RecordEditViewModel(
                         it.copy(
                             recognizing = false,
                             recognizedFields = parsed.labels(),
+                            miniMapLandmarks = layout.miniMapLandmarks,
                             message = "已识别 ${parsed.labels().size} 项，确认后填入",
                         )
                     }
@@ -900,6 +906,7 @@ class RecordEditViewModel(
                     it.copy(
                         recognizing = false,
                         recognizedFields = parsed.labels(),
+                        miniMapLandmarks = layout.miniMapLandmarks,
                         message = "已识别并填入：" + parsed.labels().joinToString("、"),
                     )
                 }
@@ -965,7 +972,7 @@ class RecordEditViewModel(
             val note = next.remark
             next.copy(
                 remark = if (note.isBlank()) text.take(300) else (note + " " + text).take(300),
-            )
+            ).normalizeDoorForNoStairs()
         }
     }
 
@@ -984,7 +991,7 @@ class RecordEditViewModel(
             try {
                 // 保存前兜底：有位置文字却没有坐标时，快速同步解析一次再入库
                 //（先复用同址精调坐标，否则 3s 超时内按文字正向地理编码）。
-                var draftToSave = state.draft
+                var draftToSave = state.draft.normalizeDoorForNoStairs()
                 if (draftToSave.location.isNotBlank() &&
                     (draftToSave.latitude == null || draftToSave.longitude == null)
                 ) {
@@ -1099,14 +1106,28 @@ class RecordEditViewModel(
                 .filter { it.isNotBlank() }
                 .joinToString(" "),
         )
-        return when (category) {
+        val normalized = when (category) {
             BuildingCategory.RESIDENTIAL_COMPOUND ->
                 if (draft.noStairs == TriState.YES) draft else draft.copy(noStairs = TriState.YES)
             BuildingCategory.OLD_WALKUP_WITH_FLOOR ->
                 if (draft.noStairs == TriState.NO) draft else draft.copy(noStairs = TriState.NO)
             BuildingCategory.UNCLASSIFIED -> draft
         }
+        return normalized.normalizeDoorForNoStairs()
     }
+
+    /**
+     * 「免爬」时门状态整体隐藏，必须先清空门状态与开门情况再入库，
+     * 杜绝任何隐式路径（分类默认 / 语音 / AI 合并 / 保存）把隐藏脏数据写进数据库。
+     */
+    private fun RecordDraft.normalizeDoorForNoStairs(): RecordDraft =
+        if (noStairs == TriState.YES &&
+            (doorIntact != DoorStatus.UNKNOWN || canOpenFromAbove != DoorOpenOption.UNKNOWN)
+        ) {
+            copy(doorIntact = DoorStatus.UNKNOWN, canOpenFromAbove = DoorOpenOption.UNKNOWN)
+        } else {
+            this
+        }
 
     private fun RecordEditUiState.floorDecision(): FloorDecision = FloorDecision(
         floor = draft.floor,
@@ -1160,7 +1181,8 @@ class RecordEditViewModel(
         )
         val autoFilledReplaced = locationAutoFilled && aiLocation != null
         return copy(
-            draft = withCategoryDefault(merged.copy(floor = decision.floor)),
+            draft = withCategoryDefault(merged.copy(floor = decision.floor))
+                .normalizeDoorForNoStairs(),
             floorManuallyEdited = decision.manuallyEdited,
             floorAutoFilledFromRoom = decision.autoFilledFromRoom,
             locationAutoFilled = if (autoFilledReplaced) false else locationAutoFilled,

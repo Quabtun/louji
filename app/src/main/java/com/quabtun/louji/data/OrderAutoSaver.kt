@@ -57,6 +57,8 @@ class OrderAutoSaver(
         preImportedMedia: MediaDraft? = null,
         trustList: TrustList = TrustList.WHITELIST,
         aiExtracted: AiExtractedRecord? = null,
+        /** 调用方（截屏秒存 / 系统分享）从 OCR 布局分析得到的小地图公开地标。 */
+        referenceLandmarks: List<String> = emptyList(),
     ): Saved = withContext(Dispatchers.IO) {
         val location = aiExtracted?.location?.trim()?.takeIf { it.isNotEmpty() }
             ?: resolveLocation(parsed, rawText)
@@ -101,11 +103,14 @@ class OrderAutoSaver(
         val resolved = if (reusable == null &&
             location.isNotBlank() && location != UNKNOWN_LOCATION
         ) {
+            // AI 地标优先，合并调用方传入的小地图地标；去重后最多 5 条。
+            val landmarks = (aiExtracted?.mapLandmarks.orEmpty() + referenceLandmarks)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(5)
             runCatching {
-                addressGeocoder?.resolve(
-                    location,
-                    referenceLandmarks = aiExtracted?.mapLandmarks.orEmpty(),
-                )
+                addressGeocoder?.resolve(location, referenceLandmarks = landmarks)
             }.getOrNull()
         } else {
             null
@@ -129,6 +134,10 @@ class OrderAutoSaver(
             parsed.deliveryMethod == DeliveryMethod.COME_DOWN -> TriState.YES
             else -> TriState.UNKNOWN
         }
+        // 「免爬」时门状态整体隐藏：入库前强制清空，与编辑页契约一致。
+        val noStairsFinal = noStairs
+        val doorFinal = if (noStairsFinal == TriState.YES) DoorStatus.UNKNOWN else resolvedDoor
+        val openFinal = if (noStairsFinal == TriState.YES) DoorOpenOption.UNKNOWN else resolvedOpen
         val draft = RecordDraft(
             location = location,
             orderNo = parsed.orderNo.orEmpty().trim(),
@@ -137,9 +146,9 @@ class OrderAutoSaver(
                 ?: parsed.phoneTail.orEmpty().trim(),
             floor = floor,
             roomNo = roomNo,
-            doorIntact = resolvedDoor,
-            canOpenFromAbove = resolvedOpen,
-            noStairs = noStairs,
+            doorIntact = doorFinal,
+            canOpenFromAbove = openFinal,
+            noStairs = noStairsFinal,
             willComeDown = resolvedComeDown,
             remark = aiExtracted?.remark?.trim()?.take(300)
                 ?: parsed.remarkHint.orEmpty().trim().ifBlank {

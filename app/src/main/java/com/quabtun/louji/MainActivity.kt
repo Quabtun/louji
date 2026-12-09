@@ -87,6 +87,7 @@ import com.quabtun.louji.ui.update.UpdateSheet
 import com.quabtun.louji.ui.update.UpdateUiState
 import com.quabtun.louji.ui.update.UpdateViewModel
 import com.quabtun.louji.util.ClipboardOrderParser
+import com.quabtun.louji.util.OcrLayoutAnalyzer
 import com.quabtun.louji.util.ParsedOrder
 import kotlinx.coroutines.launch
 
@@ -278,6 +279,8 @@ private fun LouJiRoot(
                     ocr = null,
                     media = media,
                     aiExtracted = aiExtracted,
+                    referenceLandmarks = payload.ocr?.let { OcrLayoutAnalyzer.analyze(it) }
+                        ?.miniMapLandmarks.orEmpty(),
                 )
             }
             val fromText = if (text.isNotEmpty()) {
@@ -290,7 +293,10 @@ private fun LouJiRoot(
                     com.quabtun.louji.data.OcrResult(errorReason = "无法读取图片文件")
                 }
             }
-            val fromImage = ocr?.rawText
+            // 先按空间布局剔除骑手页头部/导航等噪声，再解析订单正文；地标随之透传。
+            val layout = ocr?.let { OcrLayoutAnalyzer.analyze(it) }
+            val fromImage = layout?.coreText
+                ?.ifBlank { ocr.rawText }
                 ?.takeIf { it.isNotBlank() }
                 ?.let { ClipboardOrderParser.parse(it) }
                 ?: ParsedOrder()
@@ -302,6 +308,7 @@ private fun LouJiRoot(
                     .joinToString("\n"),
                 ocr = ocr,
                 media = media,
+                referenceLandmarks = layout?.miniMapLandmarks.orEmpty(),
             )
         }
 
@@ -345,6 +352,7 @@ private fun LouJiRoot(
                     rawText = item.rawText,
                     preImportedMedia = item.media,
                     aiExtracted = item.aiExtracted,
+                    referenceLandmarks = item.referenceLandmarks,
                 )
             }
             shareBusy = false
@@ -789,4 +797,6 @@ private data class PreparedShare(
     val ocr: com.quabtun.louji.data.OcrResult?,
     val media: com.quabtun.louji.model.MediaDraft?,
     val aiExtracted: AiExtractedRecord? = null,
+    /** OCR 布局分析得到的公开地标，透传给地址解析做同城纠偏参考。 */
+    val referenceLandmarks: List<String> = emptyList(),
 )

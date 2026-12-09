@@ -108,4 +108,75 @@ class OcrLayoutAnalyzerTest {
         // 宽度未知（旧调用）：保持原行为，不误删。
         assertTrue(OcrLineComposer.compose(boxes).single().contains("488"))
     }
+
+    // ------------------------------------------------------------------
+    // v2.7.3 High：地址标签行必须落在核心区内，不能被锚点裁掉。
+    // ------------------------------------------------------------------
+
+    @Test
+    fun addressLabelOnlyLayoutKeepsCustomerAddress() {
+        // 没有倒计时横幅、没有尾号行，只有「收货地址：」同行标签。
+        val layout = OcrLayoutAnalyzer.analyze(
+            OcrResult(
+                rawText = "某路\n某小学\n收货地址：某巷 43号一单元401房",
+                boxes = listOf(
+                    box("某路", 50, 150),
+                    box("某小学", 60, 220),
+                    box("收货地址：某巷 43号一单元401房", 60, 900),
+                ),
+                imageWidth = 1_000,
+                imageHeight = 2_000,
+            ),
+        )
+        assertTrue(
+            "地址标签行必须保留在核心区：${layout.coreText}",
+            layout.coreText.contains("某巷 43号一单元401房"),
+        )
+        assertTrue("小地图地标仍应提取", layout.miniMapLandmarks.contains("某小学"))
+    }
+
+    @Test
+    fun tailAnchorLayoutKeepsLandmarksAddressAndTail() {
+        // 只有尾号锚点时，紧邻尾号上方的地址行必须完整保留（v2.7.3 回归：曾整段被裁掉）。
+        val layout = OcrLayoutAnalyzer.analyze(
+            OcrResult(
+                rawText = "某路\n某小学\n某巷 43号一单元\n某**** 尾号4624",
+                boxes = listOf(
+                    box("某路", 50, 120),
+                    box("某小学", 60, 160),
+                    box("某巷 43号一单元", 60, 800),
+                    box("某**** 尾号4624", 60, 860),
+                ),
+                imageWidth = 1_000,
+                imageHeight = 2_000,
+            ),
+        )
+        assertTrue("地址行不得被尾号锚点裁掉：${layout.coreText}", layout.coreText.contains("某巷 43号一单元"))
+        assertTrue("尾号行应保留", layout.coreText.contains("尾号4624"))
+        assertTrue("小地图地标不得混进核心区", !layout.coreText.contains("某小学"))
+    }
+
+    @Test
+    fun merchantTagAndHeadlineTagAreMutuallyExclusive() {
+        val layout = OcrLayoutAnalyzer.analyze(
+            OcrResult(
+                rawText = "剩余 1分钟\n某糕点店\n某巷 43号一单元401房",
+                boxes = listOf(
+                    box("剩余 1分钟", 40, 300),
+                    box("某糕点店", 60, 700, height = 80),
+                    box("某巷 43号一单元401房", 60, 820, height = 40),
+                ),
+                imageWidth = 1_000,
+                imageHeight = 2_000,
+            ),
+        )
+        val prompt = layout.structuredPromptText
+        val merchantLine = prompt.lines().first { it.contains("某糕点店") }
+        assertTrue("商家行应标注商家", merchantLine.contains("[疑似商家·非顾客地址]"))
+        assertFalse("商家行不得同时被当成大字主地址", merchantLine.contains("[大字主地址]"))
+
+        // 含户室的地址行字号再大也不是商家。
+        val addressLine = prompt.lines().first { it.contains("43号一单元") }
+        assertFalse("含户室的行不能标商家", addressLine.contains("[疑似商家·非顾客地址]"))
+    }
 }

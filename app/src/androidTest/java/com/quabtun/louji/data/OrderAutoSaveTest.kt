@@ -138,14 +138,18 @@ class OrderAutoSaveTest {
 
         assertEquals("8899", saved.draft.accessCode)
         assertEquals(ElevatorType.DIRECT, saved.draft.elevatorType)
-        assertEquals(DoorStatus.INTACT, saved.draft.doorIntact)
-        assertEquals(DoorOpenOption.CANNOT_OPEN, saved.draft.canOpenFromAbove)
         assertEquals(TriState.YES, saved.draft.noStairs)
+        // v2.7.3：「免爬」时门状态整体隐藏，入库前必须清空楼栋档案继承来的门状态，
+        // 与编辑页契约一致（旧断言期望 INTACT/CANNOT_OPEN，已被新契约取代）。
+        assertEquals(DoorStatus.UNKNOWN, saved.draft.doorIntact)
+        assertEquals(DoorOpenOption.UNKNOWN, saved.draft.canOpenFromAbove)
 
         val record = repository.getRecord(saved.recordId)!!.record
         assertEquals("8899", record.accessCode)
         assertEquals(ElevatorType.DIRECT, record.elevatorType)
         assertEquals(TriState.YES, record.noStairs)
+        assertEquals("免爬时隐藏门状态不得入库", DoorStatus.UNKNOWN, record.doorIntact)
+        assertEquals(DoorOpenOption.UNKNOWN, record.canOpenFromAbove)
     }
 
     @Test

@@ -435,7 +435,16 @@ class MapViewModel(
         scheduleAdjustReverseGeocode(context, latitude, longitude, immediate = true)
     }
 
-    fun onAdjustCameraMoving(latitude: Double, longitude: Double) {
+    /**
+     * 相机移动时同步针尖坐标。
+     * 只有 [fromUserDrag] 为 true（真实手势拖动）才解除 [MapAdjustLocationState.manualTextLocked]；
+     * setPointToCenter / 缩放 / 手输地址寻址等程序化移动必须保持锁定，否则会覆盖用户输入与原记录名。
+     */
+    fun onAdjustCameraMoving(
+        latitude: Double,
+        longitude: Double,
+        fromUserDrag: Boolean = false,
+    ) {
         if (!MapPinFiltering.isValidCoordinate(latitude, longitude)) return
         _ui.update { state ->
             val adjust = state.adjustingLocation ?: return@update state
@@ -444,10 +453,26 @@ class MapViewModel(
                     latitude = latitude,
                     longitude = longitude,
                     isDragging = true,
-                    // 开始拖动即解锁：位置名称恢复随针尖实时刷新。
-                    manualTextLocked = false,
+                    manualTextLocked = if (fromUserDrag) false else adjust.manualTextLocked,
                 ),
             )
+        }
+    }
+
+    /** 用户真实拖动地图：解锁位置名称，恢复随针尖实时刷新（直到再次手动输入/点选候选）。 */
+    fun unlockAdjustLocationByUserDrag() {
+        _ui.update { state ->
+            val adjust = state.adjustingLocation ?: return@update state
+            if (!adjust.manualTextLocked) state
+            else state.copy(adjustingLocation = adjust.copy(manualTextLocked = false))
+        }
+    }
+
+    /** 主动跳转目标（回到当前位置）：解锁，让新落点的逆地理自动刷新位置名称。 */
+    fun unlockAdjustLocationForJump() {
+        _ui.update { state ->
+            val adjust = state.adjustingLocation ?: return@update state
+            state.copy(adjustingLocation = adjust.copy(manualTextLocked = false))
         }
     }
 
@@ -698,7 +723,8 @@ class MapViewModel(
     /** Long-press: keep the coordinates immediately, resolve a readable address asynchronously. */
     fun onMapLongClick(context: Context, latitude: Double, longitude: Double) {
         if (_ui.value.adjustingLocation != null) {
-            // 调整模式下长按：把镜头移到该点，由 onCameraChangeFinish 自动更新中心点坐标。
+            // 调整模式下长按：主动跳转目标 → 解锁，让新落点的逆地理自动刷新位置名。
+            unlockAdjustLocationForJump()
             viewModelScope.launch {
                 _cameraMoveEvent.emit(MapCameraTarget(latitude, longitude, 17f))
             }
@@ -872,6 +898,8 @@ class MapViewModel(
                 addressGeocoder?.updateCityHint(cityName, coordinates.first, coordinates.second)
             }
             if (coordinates != null && moveCamera) {
+                // 调整模式下点「回到当前位置」是主动跳转目标：解锁，让新落点逆地理刷新位置名。
+                if (_ui.value.adjustingLocation != null) unlockAdjustLocationForJump()
                 _cameraMoveEvent.emit(MapCameraTarget(coordinates.first, coordinates.second))
             }
         }

@@ -28,11 +28,17 @@ object OcrLayoutAnalyzer {
     private const val MIN_MAP_TOP_RATIO = 0.06
     private const val DEFAULT_ORDER_TOP_RATIO = 0.35
 
-    private val ORDER_HEAD_ANCHOR = Regex(
+    /** 位于地址**上方**的纯头部行（倒计时 / 预计送达 / 订单号 / 平台横幅）。 */
+    private val HEADER_BANNER_ANCHOR = Regex(
         "剩余\\s*\\d+\\s*分钟|预计.*送达|\\d{1,2}:\\d{2}\\s*前送达" +
-            "|(?:^|\\s)#\\d{1,4}(?:\\s|$)|建议优先面对面交付|携手打造更省心" +
-            "|送货地址|收货地址|配送地址|顾客地址|尾\\s*号",
+            "|(?:^|\\s)#\\d{1,4}(?:\\s|$)|建议优先面对面交付|携手打造更省心",
     )
+
+    /** 与地址**同行**的显式地址标签（命中时取该行 top，把地址本身纳入核心区）。 */
+    private val ADDRESS_LABEL_ANCHOR = Regex("送货地址|收货地址|配送地址|顾客地址")
+
+    /** 位于地址**下方**的尾号行（仅前两类都未命中时兜底）。 */
+    private val PHONE_TAIL_ANCHOR = Regex("尾\\s*号\\s*[:：]?\\s*\\d{4}|尾\\s*号")
 
     private val BOTTOM_ANCHOR = Regex(
         "^(?:货品|商品|商品清单|实付|小计|优惠|打包费|配送费" +
@@ -58,6 +64,12 @@ object OcrLayoutAnalyzer {
             "|面馆|粉馆|饺子馆|超市|便利店|药房|药店|水果店|鲜花店|零食铺" +
             "|炸鸡|汉堡|披萨|小厨|粥铺)\\s*$",
     )
+
+    /** 明确户室/单元信息：含这些的行是真实地址，不能当商家。 */
+    private val EXPLICIT_ROOM = Regex("""\d{3,4}\s*(?:室|房|号房)|单元""")
+
+    /** 多空格收敛（顶层常量，避免循环内每次新建）。 */
+    private val MULTI_SPACE = Regex("""\s{2,}""")
 
     fun analyze(ocr: OcrResult): StructuredOrderLayout {
         val fallback = OrderScreenshotCleaner.clean(ocr.rawText)
@@ -102,18 +114,19 @@ object OcrLayoutAnalyzer {
                 .map { it.text.trim() }
                 .filter { it.isNotEmpty() }
                 .joinToString(" ")
-                .replace(Regex("""\s{2,}"""), " ")
+                .replace(MULTI_SPACE, " ")
                 .trim()
             if (text.isEmpty()) return@forEach
             coreLines += text
             val maxHeight = row.maxOfOrNull { it.height } ?: 0
+            // 商家判定：含明确户室/单元的行是真实地址，绝不算商家。
+            val isMerchant = MERCHANT_SUFFIX.containsMatchIn(text) &&
+                !EXPLICIT_ROOM.containsMatchIn(text)
+            val isLargeHeadline = !isMerchant &&
+                medianHeight > 0 && maxHeight >= medianHeight * 1.25
             val prefix = buildString {
-                if (medianHeight > 0 && maxHeight >= medianHeight * 1.25) {
-                    append("[大字主地址] ")
-                }
-                if (MERCHANT_SUFFIX.containsMatchIn(text)) {
-                    append("[疑似商家·非顾客地址] ")
-                }
+                if (isLargeHeadline) append("[大字主地址] ")
+                if (isMerchant) append("[疑似商家·非顾客地址] ")
             }
             taggedLines += prefix + text
         }
@@ -135,12 +148,49 @@ object OcrLayoutAnalyzer {
         )
     }
 
+    /**
+     * 订单核心区起点，按「锚点相对地址的位置」分三级：
+     * 1) 头部横幅（倒计时/预计送达/订单号）在地址**上方** → 取其 bottom，排除横幅本身；
+     * 2) 无横幅但有「收货地址：」标签 → 取该行 **top**，把标签与地址一起纳入；
+     * 3) 只有「尾号」行（在地址**下方**）→ 取尾号行上方（含最多 3 个邻行），绝不从尾号下方起算；
+     * 4) 都没有 → 按图片高度比例兜底。
+     */
     private fun resolveOrderTop(boxes: List<OcrLineBox>, imageHeight: Int): Int {
-        val anchor = boxes
-            .filter { ORDER_HEAD_ANCHOR.containsMatchIn(it.text) }
+        val header = boxes
+            .filter { HEADER_BANNER_ANCHOR.containsMatchIn(it.text) }
             .minByOrNull { it.top }
-        // 从锚点行下方开始算核心区，避免把「剩余 24分钟」本身当成订单地址。
-        return anchor?.bottom ?: (imageHeight * DEFAULT_ORDER_TOP_RATIO).toInt()
+        if (header != null) return header.bottom
+
+        val addressLabel = boxes
+            .filter { ADDRESS_LABEL_ANCHOR.containsMatchIn(it.text) }
+            .minByOrNull { it.top }
+        if (addressLabel != null) return addressLabel.top
+
+        val tail = boxes
+            .filter { PHONE_TAIL_ANCHOR.containsMatchIn(it.text) }
+            .minByOrNull { it.top }
+        if (tail != null) {
+            val minAllowed = (imageHeight * MIN_MAP_TOP_RATIO).toInt()
+            // 尾号上方**紧邻**的行（最多 3 行、允许 2 倍行高的垂直缝隙）才属于顾客地址，
+            // 再往上就是小地图参照，绝不能因为取到更早的行而把地址本身裁掉。
+            val candidates = boxes
+                .filter { it.bottom <= tail.top && !isStatusText(it.text) }
+                .sortedByDescending { it.centerY }
+            val contiguous = mutableListOf<OcrLineBox>()
+            var cursor = tail.top
+            var cursorHeight = tail.height
+            candidates.forEach { box ->
+                if (contiguous.size >= 3) return@forEach
+                val gap = cursor - box.bottom
+                if (gap > maxOf(cursorHeight, box.height) * 2f) return@forEach
+                contiguous += box
+                cursor = box.top
+                cursorHeight = box.height
+            }
+            val neighborTop = contiguous.minOfOrNull { it.top } ?: tail.top
+            return neighborTop.coerceAtLeast(minAllowed).coerceAtMost(tail.top)
+        }
+        return (imageHeight * DEFAULT_ORDER_TOP_RATIO).toInt()
     }
 
     private fun resolveOrderBottom(
@@ -201,7 +251,7 @@ object OcrLayoutAnalyzer {
             }
             val sameRow = row != null &&
                 kotlin.math.abs(row.map { it.centerY }.average().toInt() - box.centerY) <= tolerance
-            if (sameRow) row!!.add(box) else rows += mutableListOf(box)
+            if (sameRow && row != null) row.add(box) else rows += mutableListOf(box)
         }
         return rows
     }
