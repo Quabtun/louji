@@ -92,6 +92,13 @@ class AddressGeocoder(context: Context) {
 
     fun currentWorkDistrict(): String = workDistrict.orEmpty()
 
+    /** 返回最近缓存的合法同城参考坐标（仅用于地图初始居中兜底，绝不直接当订单坐标保存）。 */
+    fun lastAnchor(): Pair<Double, Double>? {
+        val lat = anchorLat ?: return null
+        val lng = anchorLng ?: return null
+        return if (CoordinateConverter.isInChinaMainland(lat, lng)) lat to lng else null
+    }
+
     /** 设置/清除工作城市与区县；同时落盘，冷启动即可同城限定。 */
     fun setWorkRegion(city: String?, district: String?) {
         val cleanCity = city?.trim()?.takeIf { it.isNotEmpty() }

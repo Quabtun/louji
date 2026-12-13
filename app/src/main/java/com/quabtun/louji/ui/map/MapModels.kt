@@ -26,6 +26,7 @@ data class MapRecordPin(
     val longitude: Double,
     val updatedAt: Long,
     val trustList: TrustList = TrustList.WHITELIST,
+    val phoneTail: String = "",
 )
 
 /** A long-pressed map point waiting to become a new record. */
@@ -101,6 +102,7 @@ data class MapUnlocatedRecord(
     val noStairs: TriState,
     val trustList: TrustList,
     val updatedAt: Long,
+    val phoneTail: String = "",
 )
 
 /** 拖动地图修改位置（中心大头针微调模式）的完整状态。 */
@@ -238,6 +240,10 @@ data class MapUiState(
     val bindingRecord: MapUnlocatedRecord? = null,
     val perspective: MapPerspective = MapPerspective.VIEW_2D,
     val adjustingLocation: MapAdjustLocationState? = null,
+    /** 搜索命中的已有点位（面向全量记录，不受筛选屏蔽）。 */
+    val searchMatchedPins: List<MapRecordPin> = emptyList(),
+    /** 搜索命中的未定位记录（面向全量记录）。 */
+    val searchMatchedUnlocated: List<MapUnlocatedRecord> = emptyList(),
 ) {
     /** Resolved from the current cluster list so it never goes stale after a filter change. */
     val expandedCluster: MapPinCluster?
@@ -334,9 +340,37 @@ object MapPinFiltering {
     fun matchesQuery(pin: MapRecordPin, query: String): Boolean {
         val value = query.trim()
         if (value.isEmpty()) return true
-        return listOf(pin.location, pin.floor, pin.roomNo, pin.remark)
-            .any { it.contains(value, ignoreCase = true) }
+        // 多词元 AND：每个词元都必须命中（原始或去空格归一化文本），支持尾号/房号/去空格匹配。
+        val tokens = value.split(Regex("""\s+""")).filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return true
+        val aggregated = listOf(
+            pin.location, pin.floor, pin.roomNo, pin.phoneTail, pin.remark,
+        ).joinToString(" ")
+        val normalized = normalizedSearchable(aggregated)
+        return tokens.all { token ->
+            aggregated.contains(token, ignoreCase = true) ||
+                normalized.contains(normalizedSearchable(token), ignoreCase = true)
+        }
     }
+
+    fun matchesUnlocatedQuery(record: MapUnlocatedRecord, query: String): Boolean {
+        val value = query.trim()
+        if (value.isEmpty()) return true
+        val tokens = value.split(Regex("""\s+""")).filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return true
+        val aggregated = listOf(
+            record.location, record.floor, record.roomNo, record.phoneTail,
+        ).joinToString(" ")
+        val normalized = normalizedSearchable(aggregated)
+        return tokens.all { token ->
+            aggregated.contains(token, ignoreCase = true) ||
+                normalized.contains(normalizedSearchable(token), ignoreCase = true)
+        }
+    }
+
+    /** 去空白与常见标点 `·-（）()` 的归一化，让「清风巷43号」能命中「清风巷 43号」。 */
+    private fun normalizedSearchable(text: String): String =
+        text.replace(Regex("""[\s·\-（）()]+"""), "")
 
     fun apply(
         pins: List<MapRecordPin>,

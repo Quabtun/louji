@@ -874,14 +874,14 @@ class RecordEditViewModel(
                 val parsed = ClipboardOrderParser.parse(
                     layout.coreText.ifBlank { ocr.rawText },
                 )
+                val aiReason = (aiOutcome as? AiAnalyzeOutcome.Failed)?.reason
                 if (parsed.isEmpty) {
-                    val reason = (aiOutcome as? AiAnalyzeOutcome.Failed)?.reason
                     _ui.update {
                         it.copy(
                             recognizing = false,
                             message = when {
-                                reason != null ->
-                                    "AI 识别失败（$reason），未提取到有效字段，请手动补充"
+                                aiReason != null ->
+                                    "AI 识别失败（$aiReason），未提取到有效字段，请手动补充"
                                 else -> "未识别到有效订单字段，请手动填写" +
                                     (importFailure?.let { "（$it）" } ?: "")
                             },
@@ -895,7 +895,8 @@ class RecordEditViewModel(
                             recognizing = false,
                             recognizedFields = parsed.labels(),
                             miniMapLandmarks = layout.miniMapLandmarks,
-                            message = "已识别 ${parsed.labels().size} 项，确认后填入",
+                            message = aiReason?.let { "AI 暂不可用（$it），已由本地规则识别填入" }
+                                ?: "已识别 ${parsed.labels().size} 项，确认后填入",
                         )
                     }
                     onParsed(parsed)
@@ -907,7 +908,8 @@ class RecordEditViewModel(
                         recognizing = false,
                         recognizedFields = parsed.labels(),
                         miniMapLandmarks = layout.miniMapLandmarks,
-                        message = "已识别并填入：" + parsed.labels().joinToString("、"),
+                        message = aiReason?.let { "AI 暂不可用（$it），已由本地规则识别填入" }
+                            ?: ("已识别并填入：" + parsed.labels().joinToString("、")),
                     )
                 }
                 return@launch
@@ -1116,19 +1118,6 @@ class RecordEditViewModel(
         return normalized.normalizeDoorForNoStairs()
     }
 
-    /**
-     * 「免爬」时门状态整体隐藏，必须先清空门状态与开门情况再入库，
-     * 杜绝任何隐式路径（分类默认 / 语音 / AI 合并 / 保存）把隐藏脏数据写进数据库。
-     */
-    private fun RecordDraft.normalizeDoorForNoStairs(): RecordDraft =
-        if (noStairs == TriState.YES &&
-            (doorIntact != DoorStatus.UNKNOWN || canOpenFromAbove != DoorOpenOption.UNKNOWN)
-        ) {
-            copy(doorIntact = DoorStatus.UNKNOWN, canOpenFromAbove = DoorOpenOption.UNKNOWN)
-        } else {
-            this
-        }
-
     private fun RecordEditUiState.floorDecision(): FloorDecision = FloorDecision(
         floor = draft.floor,
         manuallyEdited = floorManuallyEdited,
@@ -1255,7 +1244,12 @@ private fun RecordDraft.mergedWith(
     fun pick(current: String, incoming: String?): String =
         if (!onlyBlank || current.isBlank()) incoming ?: current else current
     val inferredFloor = parsed.floor ?: ClipboardOrderParser.deriveFloorFromRoom(parsed.roomNo)
-    return copy(
+    val resolvedDelivery = if (onlyBlank && deliveryMethod != DeliveryMethod.UNKNOWN) {
+        deliveryMethod
+    } else {
+        parsed.deliveryMethod ?: deliveryMethod
+    }
+    val merged = copy(
         location = pick(location, parsed.location),
         orderNo = pick(orderNo, parsed.orderNo),
         phoneTail = pick(phoneTail, parsed.phoneTail),
@@ -1263,17 +1257,32 @@ private fun RecordDraft.mergedWith(
         floor = pick(floor, inferredFloor),
         roomNo = pick(roomNo, parsed.roomNo),
         gender = if (onlyBlank && gender != Gender.UNKNOWN) gender else parsed.gender ?: gender,
-        deliveryMethod = if (onlyBlank && deliveryMethod != DeliveryMethod.UNKNOWN) {
-            deliveryMethod
-        } else {
-            parsed.deliveryMethod ?: deliveryMethod
-        },
+        deliveryMethod = resolvedDelivery,
         remark = when {
             parsed.remarkHint.isNullOrBlank() -> remark
             onlyBlank && remark.isNotBlank() -> remark
             else -> parsed.remarkHint
         },
     )
+    // 配送方式 → 可见字段映射：
+    // 「下来拿」→ 会下楼；「放柜」→ 可合理推断免爬（仅当尚未手动确定时）。
+    val mappedWillComeDown = if (resolvedDelivery == DeliveryMethod.COME_DOWN &&
+        merged.willComeDown == TriState.UNKNOWN
+    ) {
+        TriState.YES
+    } else {
+        merged.willComeDown
+    }
+    val lockerLike = resolvedDelivery == DeliveryMethod.LOCKER
+    val mappedNoStairs = if (lockerLike && merged.noStairs == TriState.UNKNOWN) {
+        TriState.YES
+    } else {
+        merged.noStairs
+    }
+    return merged.copy(
+        willComeDown = mappedWillComeDown,
+        noStairs = mappedNoStairs,
+    ).normalizeDoorForNoStairs()
 }
 
 private fun RecordDraft.mergedWith(
@@ -1337,8 +1346,21 @@ private fun RecordDraft.mergedWith(
         } else {
             merged.willComeDown
         },
-    )
+    ).normalizeDoorForNoStairs()
 }
+
+/**
+ * 「免爬」时门状态整体隐藏，必须先清空门状态与开门情况再入库，
+ * 杜绝任何隐式路径（分类默认 / 语音 / AI 合并 / 保存）把隐藏脏数据写进数据库。
+ */
+private fun RecordDraft.normalizeDoorForNoStairs(): RecordDraft =
+    if (noStairs == TriState.YES &&
+        (doorIntact != DoorStatus.UNKNOWN || canOpenFromAbove != DoorOpenOption.UNKNOWN)
+    ) {
+        copy(doorIntact = DoorStatus.UNKNOWN, canOpenFromAbove = DoorOpenOption.UNKNOWN)
+    } else {
+        this
+    }
 
 internal fun AiExtractedRecord.labels(): List<String> = buildList {
     if (!location.isNullOrBlank()) add("位置")

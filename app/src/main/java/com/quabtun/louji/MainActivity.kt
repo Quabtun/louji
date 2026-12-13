@@ -446,6 +446,7 @@ private fun LouJiRoot(
                             MapScreen(
                                 viewModel = viewModel,
                                 onOpenDetail = { id -> navController.navigate("detail/$id") },
+                                onEditRecord = { id -> navController.navigate(editRoute(recordId = id)) },
                                 focusRecordId = mapFocusRecordId,
                                 focusRecordTick = mapFocusTick,
                                 onFocusRecordConsumed = { mapFocusRecordId = null },

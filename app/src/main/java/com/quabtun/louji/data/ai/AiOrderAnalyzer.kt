@@ -220,9 +220,18 @@ class AiOrderAnalyzer(
         val cleanedOrder = OrderScreenshotCleaner.clean(rawPromptText)
         val orderCoreText = layout?.coreText?.takeIf { hasGeometry && it.isNotBlank() }
             ?: cleanedOrder.coreText.ifBlank { rawPromptText }
-        val promptBase = layout?.structuredPromptText
+        val structuredBase = layout?.structuredPromptText
             ?.takeIf { hasGeometry && it.isNotBlank() }
             ?: orderCoreText
+        // 用户手贴 text 与布局结构化文本合并，不丢失用户补充文字（如「放门口」「尾号1234」等）。
+        val promptBase = if (text.isNotBlank()) {
+            listOf(text.trim().take(MAX_PROMPT_CHARS), structuredBase)
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+                .take(MAX_PROMPT_CHARS)
+        } else {
+            structuredBase
+        }
 
         // 出站前强制本地脱敏；手机尾号仅存活于本次调用的方法栈内，供返回后本地回填。
         val redaction = LocalPrivacyRedactor.redactForCloud(promptBase)
@@ -388,7 +397,7 @@ location、roomNo、floor、phoneTail、gender、noStairs、doorIntact、canOpen
 可选键：mapLandmarks（字符串数组，1–3 个公开路名/学校/广场地标，用于地图交叉校验）。
 
 取值约定：
-- location：只保留小区/大厦/楼栋/单元（如「某小区 3栋2单元」）；房号与楼层务必拆出去。
+- location：只保留小区/大厦/楼栋/单元（如「某小区 3栋2单元」）；房号与楼层务必拆出去。严禁包含商家店名、左栏距离数字与单位（488/m/km）、倒计时或送达时间（剩余24分钟/19:02前送达）、订单号（#N）、「导航/查看地图/拨打电话」等按钮词、客户称呼与尾号。
 - roomNo：纯房号（如「1804」，不带「室」；也允许「A502」「2-301」）。
 - floor：纯数字（如「18」）或「B1」，不要带「F/楼/层」。
 - phoneTail：手机尾号 4 位。
@@ -439,11 +448,23 @@ location、roomNo、floor、phoneTail、gender、noStairs、doorIntact、canOpen
  * 纯函数：把 AI 结果与本地 [ClipboardOrderParser] 规则互补融合，并拆解粘连在 location 里的房号/楼层。
  * 全程只在本机运行，输入 [rawPromptText] 是脱敏前的原始订单文本。
  */
+private val DELIVERY_NOTE_HINT = Regex("放门口|别敲门|放外卖柜|放前台|放门卫")
+
 internal fun enrichExtractedRecord(
     cleaned: AiExtractedRecord,
     rawPromptText: String,
 ): AiExtractedRecord {
     var record = cleaned
+
+    // 0) 对 AI 返回的 location 先清洗：去行首距离/行尾箭头/UI 后缀，命中 UI 噪点直接放弃交给本地回填。
+    if (!record.location.isNullOrBlank()) {
+        val cleanedLocation = OrderScreenshotCleaner.cleanLine(record.location.orEmpty())
+        record = if (OrderScreenshotCleaner.isUiNoiseLine(cleanedLocation)) {
+            record.copy(location = null)
+        } else {
+            record.copy(location = cleanedLocation)
+        }
+    }
 
     // 1) location 粘连房号自动拆分（AI 常把「某小区3栋1804」「某巷（12号一单元401房）」
     //    整段塞进 location；统一走 splitAddress 拆出房号并抹平括号）。
@@ -479,7 +500,9 @@ internal fun enrichExtractedRecord(
             ?: ClipboardOrderParser.deriveFloorFromRoom(resolvedRoom),
         phoneTail = record.phoneTail ?: local.phoneTail,
         gender = record.gender ?: local.gender?.takeIf { it != Gender.UNKNOWN },
-        remark = record.remark ?: local.remarkHint,
+        // AI 漏提 remark 但文本存在明确送餐提示时，由本地 remarkHint 补齐。
+        remark = record.remark ?: local.remarkHint
+            ?: DELIVERY_NOTE_HINT.find(rawPromptText)?.value?.take(30),
     )
 
     // 3) 缺失决策的保守辅助推断，消除「文本里明明写了却漏填」。
@@ -520,6 +543,11 @@ internal fun enrichExtractedRecord(
         record.willComeDown == null
     ) {
         record = record.copy(willComeDown = TriState.YES)
+    }
+
+    // 免爬时门状态整体隐藏：与编辑页/秒存契约一致，强制清空门状态与开门情况。
+    if (record.noStairs == TriState.YES) {
+        record = record.copy(doorIntact = null, canOpenFromAbove = null)
     }
 
     return record

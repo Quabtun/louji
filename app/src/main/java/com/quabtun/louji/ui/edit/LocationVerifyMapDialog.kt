@@ -2,8 +2,12 @@
 
 package com.quabtun.louji.ui.edit
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,10 +24,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -61,13 +65,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.amap.api.maps.AMap
 import com.amap.api.maps.CameraUpdateFactory
-import com.amap.api.maps.MapView
+import com.amap.api.maps.TextureMapView
 import com.amap.api.maps.model.CameraPosition
 import com.amap.api.maps.model.LatLng
 import com.quabtun.louji.BuildConfig
@@ -109,9 +111,11 @@ fun LocationVerifyMapDialog(
             null
         } else {
             runCatching {
+                // 构造前先校验原生库可加载（模拟器 ARM 翻译环境下只有主 ABI 被解包）。
+                System.loadLibrary(BuildConfig.AMAP_NATIVE_LIB)
                 com.amap.api.maps.MapsInitializer.updatePrivacyShow(context, true, true)
                 com.amap.api.maps.MapsInitializer.updatePrivacyAgree(context, true)
-                MapView(context)
+                TextureMapView(context)
             }.getOrNull()
         }
     }
@@ -192,6 +196,28 @@ fun LocationVerifyMapDialog(
         }
     }
 
+    /** 三级兜底的最终回退：优先当前定位，其次最近缓存锚点，落到骑手当前片区让用户立刻可拖。 */
+    suspend fun centerToCurrentArea(aMap: AMap, zoom: Float) {
+        resolving = true
+        val coordinates = runCatching {
+            val current = LocationHelper.currentPlace(context.applicationContext)
+            when (current) {
+                is LocationHelper.Result.Success -> current.latitude to current.longitude
+                is LocationHelper.Result.CoordinatesOnly -> current.latitude to current.longitude
+                else -> null
+            }
+        }.getOrNull() ?: addressGeocoder.lastAnchor()
+
+        if (coordinates != null) {
+            applyCoordinates(coordinates.first, coordinates.second, animate = false)
+            scheduleReverse(coordinates.first, coordinates.second, immediate = true)
+            errorText = "已定位到当前附近，可拖动地图对准目标"
+        } else {
+            resolving = false
+            errorText = "未获取到当前位置，请直接拖动地图选点"
+        }
+    }
+
     if (mapView != null) {
         DisposableEffect(lifecycleOwner, mapView) {
             var created = false
@@ -231,14 +257,20 @@ fun LocationVerifyMapDialog(
         }
     }
 
-    // 地图就绪：强制 2D、绑定相机回调、首次自动定位。
+    // 地图就绪：强制 2D、显式启用手势、绑定相机回调、三级兜底初始居中。
     LaunchedEffect(mapView, mapReady) {
         if (!mapReady) return@LaunchedEffect
         val aMap = runCatching { mapView?.map }.getOrNull() ?: return@LaunchedEffect
         runCatching {
-            aMap.uiSettings.setZoomControlsEnabled(false)
-            aMap.uiSettings.setMyLocationButtonEnabled(false)
-            aMap.uiSettings.setCompassEnabled(false)
+            aMap.uiSettings.apply {
+                isScrollGesturesEnabled = true
+                isZoomGesturesEnabled = true
+                isTiltGesturesEnabled = false
+                isRotateGesturesEnabled = false
+                setZoomControlsEnabled(false)
+                setMyLocationButtonEnabled(false)
+                setCompassEnabled(false)
+            }
             aMap.animateCamera(CameraUpdateFactory.changeTilt(0f), 1L, null)
         }
         aMap.setOnCameraChangeListener(object : AMap.OnCameraChangeListener {
@@ -254,38 +286,26 @@ fun LocationVerifyMapDialog(
         })
         val lat = initialLatitude
         val lng = initialLongitude
-        if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {
-            resolving = true
-            applyCoordinates(lat, lng, animate = false)
-            scheduleReverse(lat, lng, immediate = true)
-        } else if (initialLocation.isNotBlank()) {
-            resolving = true
-            val resolved = runCatching {
-                addressGeocoder.resolve(initialLocation, referenceLandmarks)
-            }.getOrNull()
-            if (resolved != null) {
-                applyCoordinates(resolved.latitude, resolved.longitude, animate = false)
-                scheduleReverse(resolved.latitude, resolved.longitude, immediate = true)
-            } else {
-                resolving = false
-                errorText = "未能定位「${initialLocation.take(30)}」，请拖动地图选点"
+        when {
+            lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0 -> {
+                resolving = true
+                applyCoordinates(lat, lng, animate = false)
+                scheduleReverse(lat, lng, immediate = true)
             }
-        } else if (LocationHelper.hasPermission(context)) {
-            resolving = true
-            val current = runCatching {
-                LocationHelper.currentPlace(context.applicationContext)
-            }.getOrNull()
-            val coordinates = when (current) {
-                is LocationHelper.Result.Success -> current.latitude to current.longitude
-                is LocationHelper.Result.CoordinatesOnly -> current.latitude to current.longitude
-                else -> null
+            initialLocation.isNotBlank() -> {
+                resolving = true
+                val resolved = runCatching {
+                    addressGeocoder.resolve(initialLocation, referenceLandmarks)
+                }.getOrNull()
+                if (resolved != null) {
+                    applyCoordinates(resolved.latitude, resolved.longitude, animate = false)
+                    scheduleReverse(resolved.latitude, resolved.longitude, immediate = true)
+                } else {
+                    // 地址解析未命中 → 回退到骑手当前片区，让用户立刻可拖。
+                    centerToCurrentArea(aMap, zoom = 16f)
+                }
             }
-            if (coordinates != null) {
-                applyCoordinates(coordinates.first, coordinates.second, animate = false)
-                scheduleReverse(coordinates.first, coordinates.second, immediate = true)
-            } else {
-                resolving = false
-            }
+            else -> centerToCurrentArea(aMap, zoom = 16f)
         }
     }
 
@@ -317,15 +337,27 @@ fun LocationVerifyMapDialog(
         }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+    // 同窗口悬浮浮层（替代独立 Dialog 窗口）：彻底规避 GLSurfaceView 多 GL 上下文黑屏，
+    // 在当前 Activity 顶层渲染，支持系统返回键关闭。
+    BackHandler(onBack = onDismiss)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.52f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            )
+            .semantics { testTagsAsResourceId = true },
+        contentAlignment = Alignment.Center,
     ) {
         Surface(
             modifier = Modifier
+                .align(Alignment.Center)
                 .fillMaxWidth(0.94f)
-                .fillMaxHeight(0.82f)
-                .semantics { testTagsAsResourceId = true },
+                .fillMaxHeight(0.86f)
+                .clickable(enabled = false) {},
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -364,11 +396,12 @@ fun LocationVerifyMapDialog(
                     }
                 }
 
-                // 中部地图区：几何中心即准星，天然零遮挡。
+                // 中部地图区：几何中心即准星，天然零遮挡；保底 200dp 高度防键盘挤压。
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
+                        .heightIn(min = 200.dp)
                         .testTag("verify_map_area"),
                 ) {
                     if (mapView != null) {

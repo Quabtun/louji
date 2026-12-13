@@ -70,6 +70,10 @@ object ClipboardOrderParser {
         """(小区|花园|公寓|大厦|苑|号楼|栋|单元|路|街|道|巷|广场|中心|城|村|里|居|府|庭|境|公馆|名邸|院|弄|幢|工业园|科技园|产业园|园区|(?<!日)(?<!星)(?<!学)期|SOHO|A座|B座|C座|D座)""",
         RegexOption.IGNORE_CASE,
     )
+    /** 强地址主体（跨行换行拼接时，上一行必须命中这些主体词才算地址主体，门牌量词不算）。 */
+    private val strongAddressBody = Regex(
+        """(路|街|道|巷|弄|小区|花园|公寓|大厦|广场|园|村|城|苑)""",
+    )
     private val orderLabel = Regex(
         """(?:订单号|订单编号|单号|流水号|取货码|取餐码|取餐号)\s*[:：#]?\s*([A-Za-z0-9][A-Za-z0-9-]{1,31})""",
         RegexOption.IGNORE_CASE,
@@ -146,7 +150,9 @@ object ClipboardOrderParser {
         val fullNormalized = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
             .joinToString("\n")
         val address = splitAddress(parseRawLocation(lines))
-        val room = parseRoom(normalized) ?: address.roomNo
+        // 主地址自身拆出的房号/楼层优先于全文其他行的干扰数字（同屏货品价格/距离等噪声）。
+        val room = address.roomNo ?: parseRoom(normalized)
+        val floor = address.floor ?: parseFloor(normalized) ?: deriveFloor(room)
         return ParsedOrder(
             location = address.location,
             // 单号可来自全量文本（订单号常位于地址标签上方，被裁进地图区也无妨）。
@@ -154,7 +160,7 @@ object ClipboardOrderParser {
             // 尾号以核心区为准，核心区没有时才回退全量文本兜底。
             phoneTail = parsePhoneTail(normalized) ?: parsePhoneTail(fullNormalized),
             phoneExt = parsePhoneExt(normalized),
-            floor = parseFloor(normalized) ?: address.floor ?: deriveFloor(room),
+            floor = floor,
             roomNo = room,
             gender = parseGender(normalized),
             deliveryMethod = parseDelivery(normalized),
@@ -211,6 +217,25 @@ object ClipboardOrderParser {
             phoneTail.containsMatchIn(it) || maskedPhone.containsMatchIn(it)
         }
         if (tailIdx >= 0) {
+            // 跨行换行长地址优先：tailIdx-1 仅含括号门牌/楼栋/单元/房号，
+            // 且 tailIdx-2 是含地址主体（路/巷/小区等）的非商家非噪点行 → 拼接两行返回。
+            val prev = lines.getOrNull(tailIdx - 1)?.trim().orEmpty()
+            val prevOnlyDoorplate = prev.isNotEmpty() &&
+                (prev.startsWith("（") || prev.startsWith("(")) &&
+                !strongAddressBody.containsMatchIn(prev)
+            if (prevOnlyDoorplate) {
+                val prev2 = lines.getOrNull(tailIdx - 2)?.trim().orEmpty()
+                val cleanedPrev2 = cleanLocation(prev2)
+                if (cleanedPrev2 != null &&
+                    !OrderScreenshotCleaner.isLikelyMerchantLine(prev2) &&
+                    !OrderScreenshotCleaner.isUiNoiseLine(prev2) &&
+                    !OrderScreenshotCleaner.isMapOverlayLine(prev2) &&
+                    strongAddressBody.containsMatchIn(prev2)
+                ) {
+                    val joined = cleanLocation("$cleanedPrev2 $prev")
+                    if (joined != null && isLikelyAddressLine(joined)) return joined
+                }
+            }
             for (offset in 1..2) {
                 val candidate = lines.getOrNull(tailIdx - offset) ?: break
                 if (OrderScreenshotCleaner.isLikelyMerchantLine(candidate)) continue
@@ -273,8 +298,8 @@ object ClipboardOrderParser {
             Regex("""^(?:收货地址|送餐地址|配送地址|顾客地址|地址|送到)\s*[:：]?\s*"""),
             "",
         )
-        // 先清掉 OCR 错位产生的「488某巷 m 43号」拆分距离残留。
-        value = OrderScreenshotCleaner.stripSplitDistanceNoise(value)
+        // 先清掉 OCR 错位产生的「488某巷 m 43号」拆分距离残留与行尾下拉箭头/UI 后缀。
+        value = OrderScreenshotCleaner.cleanLine(value)
         // Semantic boundaries only: a double space is how OCR separates columns on the same row,
         // so cutting there would throw away a valid "小区 3栋" location.
         value = cutAtStopLabel(value)
@@ -283,7 +308,11 @@ object ClipboardOrderParser {
             .trimStart('：', ':', '#', '-', ' ')
             .trim('，', ',', '。', '；', ';', '·', '|')
             .replace(Regex("""\s{2,}"""), " ")
-        return value.takeIf { it.length in 2..60 }
+        if (value.length !in 2..60) return null
+        // 二次去噪：清洗结果命中平台提示/UI 噪点，或命中商家且不含户室，一律放弃。
+        if (OrderScreenshotCleaner.isUiNoiseLine(value)) return null
+        if (OrderScreenshotCleaner.isLikelyMerchantLine(value)) return null
+        return value
     }
 
     /**

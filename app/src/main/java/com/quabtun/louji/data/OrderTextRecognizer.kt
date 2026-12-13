@@ -104,8 +104,13 @@ data class OcrLineBox(
  * overlapping tiles are dropped.
  */
 object OcrLineComposer {
-    /** 左栏独立距离数字/单位（如 `488`、`m`、`1.2公里`）。 */
-    private val LEFT_DISTANCE_ONLY = Regex("""^(?:\d{1,4}(?:\.\d+)?|m|M|km|KM|米|公里)$""")
+    /** 左栏独立距离数字/单位（如 `488`、`m`、`1.2公里`、`488 m`、`1.2km`）。 */
+    private val LEFT_DISTANCE_ONLY = Regex(
+        """^(?:\d{1,4}(?:\.\d+)?(?:\s*(?:m|M|km|KM|米|公里))?|m|M|km|KM|米|公里)$""",
+    )
+
+    /** 最右侧独立 UI 按钮框（`导航`/`查看地图`/`拨打电话`/`复制`/`反馈`）。 */
+    private val RIGHT_UI_BUTTON = Regex("^(?:导航|查看地图|拨打电话|复制|反馈)$")
 
     fun compose(boxes: List<OcrLineBox>, imageWidth: Int = 0): List<String> {
         if (boxes.isEmpty()) return emptyList()
@@ -121,23 +126,33 @@ object OcrLineComposer {
             val sameRow = row != null && kotlin.math.abs(
                 row.map { it.centerY }.average().toInt() - box.centerY,
             ) <= tolerance
-            if (sameRow) row!!.add(box) else rows += mutableListOf(box)
+            if (sameRow && row != null) row.add(box) else rows += mutableListOf(box)
         }
 
         val output = mutableListOf<String>()
         rows.forEach { row ->
             val ordered = row.sortedBy { it.left }
-            // 剔除左栏独立距离框：窄、靠左、纯距离数字，且与右侧主文本有明显间距。
-            val filtered = if (imageWidth > 0 && ordered.size >= 2) {
-                val first = ordered.first()
-                val next = ordered[1]
-                val narrow = first.left < imageWidth * 0.16f &&
-                    (first.right - first.left) < imageWidth * 0.18f
-                val distanceOnly = LEFT_DISTANCE_ONLY.matches(first.text.trim())
-                val gap = next.left - first.right >= first.height * 0.6f
-                if (narrow && distanceOnly && gap) ordered.drop(1) else ordered
-            } else {
-                ordered
+            val filtered = mutableListOf<OcrLineBox>()
+            var pendingMain = false
+            for (box in ordered) {
+                val text = box.text.trim()
+                if (imageWidth > 0 && text.isNotEmpty()) {
+                    // 循环剥除所有位于左栏的连续距离框（`488`、`m` 堆叠等），只要后面还有正文。
+                    val inLeftColumn = box.left < imageWidth * 0.18f &&
+                        box.right < imageWidth * 0.26f
+                    val isDistance = LEFT_DISTANCE_ONLY.matches(text)
+                    val hasMainAfter = ordered.any { it.left >= box.right - box.height * 0.2f && it != box }
+                    if (inLeftColumn && isDistance && hasMainAfter && !pendingMain) {
+                        continue
+                    }
+                    // 剥除位于最右侧的独立 UI 按钮框。
+                    val inRightColumn = box.left > imageWidth * 0.72f
+                    if (inRightColumn && RIGHT_UI_BUTTON.matches(text)) {
+                        continue
+                    }
+                }
+                filtered += box
+                if (text.isNotEmpty()) pendingMain = true
             }
             val seen = HashSet<String>()
             val text = filtered

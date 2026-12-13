@@ -21,6 +21,7 @@ class MapPinFilterTest {
         latitude: Double = 31.2304,
         longitude: Double = 121.4737,
         trustList: TrustList = TrustList.WHITELIST,
+        phoneTail: String = "",
     ) = MapRecordPin(
         recordId = id,
         location = location,
@@ -35,6 +36,7 @@ class MapPinFilterTest {
         longitude = longitude,
         updatedAt = id,
         trustList = trustList,
+        phoneTail = phoneTail,
     )
 
     @Test
@@ -154,5 +156,42 @@ class MapPinFilterTest {
         assertTrue(MapPinFiltering.isValidCoordinate(-90.0, -180.0))
         assertFalse(MapPinFiltering.isValidCoordinate(90.1, 0.0))
         assertFalse(MapPinFiltering.isValidCoordinate(0.0, Double.NaN))
+    }
+
+    @Test
+    fun matchesQuerySupportsPhoneTailMultiKeywordAndNormalizedMatch() {
+        val a = pin(1, TriState.YES, location = "阳光花园", floor = "18", roomNo = "1804", phoneTail = "4624")
+        val b = pin(2, TriState.NO, location = "清风巷", roomNo = "43号")
+        val c = pin(3, TriState.YES, location = "阳光花园 3栋", floor = "3", roomNo = "301")
+
+        // 手机尾号匹配。
+        assertTrue(MapPinFiltering.matchesQuery(a, "4624"))
+        assertFalse(MapPinFiltering.matchesQuery(b, "4624"))
+        // 多关键词空格组合：每个词元都必须命中。
+        assertTrue(MapPinFiltering.matchesQuery(a, "阳光花园 1804"))
+        assertFalse(MapPinFiltering.matchesQuery(a, "阳光花园 9999"))
+        // 去空格匹配：「阳光花园3栋」命中库内「阳光花园 3栋」。
+        assertTrue(MapPinFiltering.matchesQuery(c, "阳光花园3栋"))
+        // 房号匹配。
+        assertTrue(MapPinFiltering.matchesQuery(a, "1804"))
+    }
+
+    @Test
+    fun matchesUnlocatedQueryMatchesLocationFloorRoomAndPhoneTail() {
+        val record = MapUnlocatedRecord(
+            recordId = 9L,
+            location = "清风巷 43号",
+            floor = "4",
+            roomNo = "401",
+            noStairs = TriState.NO,
+            trustList = TrustList.WHITELIST,
+            updatedAt = 0L,
+            phoneTail = "4624",
+        )
+        assertTrue(MapPinFiltering.matchesUnlocatedQuery(record, "清风巷"))
+        assertTrue(MapPinFiltering.matchesUnlocatedQuery(record, "4624"))
+        assertTrue(MapPinFiltering.matchesUnlocatedQuery(record, "401"))
+        assertTrue(MapPinFiltering.matchesUnlocatedQuery(record, "清风巷43号"))
+        assertFalse(MapPinFiltering.matchesUnlocatedQuery(record, "不存在的词"))
     }
 }

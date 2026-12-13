@@ -179,4 +179,43 @@ class OcrLayoutAnalyzerTest {
         val addressLine = prompt.lines().first { it.contains("43号一单元") }
         assertFalse("含户室的行不能标商家", addressLine.contains("[疑似商家·非顾客地址]"))
     }
+
+    @Test
+    fun bannerStackedDistanceArrowButtonAllCleanedFromCore() {
+        // v2.7.4：顶部平台横幅 + 下方地图碎片 `9栋` + 倒计时 `#4` + 商家带箭头 +
+        // 左栏堆叠 `488`/`m` + 大字主地址 + 右侧 `导航` + 尾号行。
+        val layout = OcrLayoutAnalyzer.analyze(
+            OcrResult(
+                rawText = "建议优先面对面交付，携手打造更省心\n9栋\n剩余 24分钟(19:02前送达) #4\n某糕点店 v\n488 m 清风巷（43号一单元401房） 导航\n张**** 尾号4624",
+                boxes = listOf(
+                    box("建议优先面对面交付，携手打造更省心", 60, 100),
+                    box("9栋", 70, 260),
+                    box("剩余 24分钟(19:02前送达) #4", 60, 380),
+                    box("某糕点店 v", 60, 600),
+                    box("488", 10, 720, height = 40, right = 44),
+                    box("m", 30, 720, height = 40, right = 52),
+                    box("清风巷（43号一单元401房）", 140, 720, height = 70, right = 880),
+                    box("导航", 900, 720, right = 960),
+                    box("张**** 尾号4624", 60, 800),
+                ),
+                imageWidth = 1_000,
+                imageHeight = 2_000,
+            ),
+        )
+        val core = layout.coreText
+        assertFalse("地图碎片 9栋 不得进入核心区：$core", core.contains("9栋"))
+        assertFalse("倒计时不得进入核心区：$core", core.contains("剩余 24分钟"))
+        assertFalse("#4 不得进入核心区：$core", core.contains("#4"))
+        assertFalse("左栏距离 488 不得进入核心区：$core", core.contains("488"))
+        assertFalse("孤立单位 m 不得进入核心区：$core", core.contains(" m "))
+        assertFalse("右侧导航按钮不得进入核心区：$core", core.contains("导航"))
+        assertTrue("大字主地址必须保留", core.contains("清风巷（43号一单元401房）"))
+
+        val prompt = layout.structuredPromptText
+        val merchantLine = prompt.lines().first { it.contains("某糕点店") }
+        assertTrue("商家行应带商家标注", merchantLine.contains("[疑似商家·非顾客地址]"))
+        assertFalse("商家行不得带大字主地址", merchantLine.contains("[大字主地址]"))
+        val headlineLine = prompt.lines().first { it.contains("清风巷") }
+        assertTrue("大字主地址应带标注", headlineLine.contains("[大字主地址]"))
+    }
 }

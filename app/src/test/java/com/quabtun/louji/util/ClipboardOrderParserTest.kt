@@ -401,4 +401,36 @@ class ClipboardOrderParserTest {
         assertEquals("4624", parsed.phoneTail)
         assertNull(parsed.roomNo)
     }
+
+    @Test
+    fun crossLineWrappedAddressJoinsBodyAndDoorplate() {
+        // v2.7.4：地址主体与括号门牌被换行拆开时，拼出完整地址而非只截后半截门牌。
+        val parsed = ClipboardOrderParser.parse(
+            """
+            清风巷
+            （43号一单元401房）
+            张**** 尾号4624
+            """.trimIndent(),
+        )
+        assertEquals("清风巷 43号一单元", parsed.location)
+        assertEquals("401", parsed.roomNo)
+        assertEquals("4", parsed.floor)
+        assertEquals("4624", parsed.phoneTail)
+    }
+
+    @Test
+    fun mainAddressOwnRoomAndFloorBeatFullTextNoise() {
+        // v2.7.4：主地址自身拆出的房号/楼层优先于同屏其他行的干扰数字（如货品价格/距离）。
+        val parsed = ClipboardOrderParser.parse(
+            """
+            收货地址：某公寓 B座 7楼 702
+            货品 实付¥20.9
+            优惠 ¥10.7
+            剩余 24分钟
+            """.trimIndent(),
+        )
+        assertEquals("某公寓 B座", parsed.location)
+        assertEquals("702", parsed.roomNo)
+        assertEquals("7", parsed.floor)
+    }
 }

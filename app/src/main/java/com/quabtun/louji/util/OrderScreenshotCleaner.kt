@@ -37,13 +37,14 @@ object OrderScreenshotCleaner {
     )
 
     private val STATUS_TIME = Regex("^\\d{1,2}:\\d{2}$")
-    private val COUNTDOWN_LINE = Regex("^剩余\\s*\\d+\\s*分钟.*$")
-    private val ETA_LINE = Regex("^\\d{1,2}:\\d{2}\\s*前送达.*$|^预计.*送达$")
+    private val COUNTDOWN_LINE = Regex("剩余\\s*\\d+\\s*分钟.*$")
+    private val ETA_LINE = Regex(".*\\d{1,2}:\\d{2}\\s*前送达.*|^预计.*送达$")
     private val PLATFORM_BANNER = Regex("^建议优先面对面交付.*$|^携手打造更省心.*$")
+    private val DELIVERY_PROGRESS_LINE = Regex("^已出餐.*$|^待取餐.*$|^配送中.*$")
     private val UI_BUTTON_LINE = Regex(
         "^(?:反馈|骑行|步行|导航|未联系|遇到问题|拍照送达|我已送达|确认送达)$",
     )
-    private val HASH_ORDER_LINE = Regex("^#\\d{1,4}$")
+    private val HASH_ORDER_LINE = Regex("^#\\s*\\d{1,4}$")
 
     /** 手机状态栏：网速 / 信号 / 电量组合。 */
     private val STATUS_BAR_SPEED = Regex("(?i)(?:KB/S|MB/S|B/S|\\b[45]G\\b)")
@@ -59,7 +60,20 @@ object OrderScreenshotCleaner {
     private val STANDALONE_DISTANCE = Regex(
         "^\\s*\\d+(?:\\.\\d+)?\\s*(?:m|M|米|km|KM|公里)?\\s*$",
     )
-    private val TRAILING_UI_SUFFIX = Regex("\\s+(?:导航|查看地图|拨打电话|联系顾客|复制)$")
+    private val TRAILING_UI_SUFFIX = Regex(
+        "\\s+(?:导航|查看地图|拨打电话|联系顾客|复制|详情|路线)$",
+    )
+
+    /** 行尾孤立下拉箭头/图标符号（如 `某糕点店 v`、`某小吃馆(分店) >`）。 */
+    private val TRAILING_ARROW_SUFFIX = Regex("""\s*[vV∨▼▽>＞»]+$""")
+
+    /** 行首独立左栏距离残留：2–4 位纯数字 + 空格 + 明确路/巷/小区等地名（排除门牌量词）。 */
+    private val LEAD_DISTANCE_THEN_ADDRESS = Regex(
+        """^\s*\d{2,4}\s+(?=(?![号栋幢座楼层室巷弄期院村组]|单元)[\u4e00-\u9fa5])""",
+    )
+
+    /** 末尾括号分店后缀（如 `(中心店)`、`（二店）`、`（平沙分店）`）。 */
+    private val BRANCH_SUFFIX = Regex("""[(（][^)）]{1,8}(?:店|分店)[)）]$""")
 
     /** 纯地图碎片：`1栋`、`3号楼`、`1单元4层`、`西北门` 等，本身不是有效地址。 */
     private val MAP_FRAGMENT = Regex(
@@ -76,7 +90,10 @@ object OrderScreenshotCleaner {
     private val MERCHANT_SUFFIX = Regex(
         "(?:店|餐厅|饭店|饭庄|茶饮|奶茶|咖啡|蛋糕|糕点|烘焙|甜品|烧烤|火锅" +
             "|面馆|粉馆|饺子馆|超市|便利店|药房|药店|水果店|鲜花店|零食铺" +
-            "|炸鸡|汉堡|披萨|小厨|粥铺)\\s*$",
+            "|炸鸡|汉堡|披萨|小厨|粥铺|馆|小吃|烧腊|餐饮|卤味|熟食|茶楼|酒楼|食府|快餐" +
+            "|料理|寿司|串串|麻辣烫|米线|螺蛳粉|煲仔饭|私房菜|包子铺|汤包|鲜果|生鲜|百货" +
+            "|商行|诊所|酒店|宾馆|客栈|工作室|大排档|烤肉|烤鱼|鸡公煲|砂锅|水饺|拉面|牛肉面" +
+            "|酸菜鱼|冒菜|铁板烧|饮品|果汁|冰淇淋|面包|熟食店)\\s*$",
     )
 
     /** 明确户室/单元信息（商家名通常不含这些）。 */
@@ -165,10 +182,12 @@ object OrderScreenshotCleaner {
         )
     }
 
-    /** 单行清洗：去距离前缀、去行尾 UI 按钮、收敛空白。 */
-    private fun cleanLine(line: String): String = stripSplitDistanceNoise(line)
+    /** 单行清洗：去距离前缀、去行尾 UI 按钮、去行尾下拉箭头、收敛空白。 */
+    fun cleanLine(line: String): String = stripSplitDistanceNoise(line)
+        .replace(LEAD_DISTANCE_THEN_ADDRESS, "")
         .replace(DISTANCE_LINE_PREFIX, "")
         .replace(TRAILING_UI_SUFFIX, "")
+        .replace(TRAILING_ARROW_SUFFIX, "")
         .trim()
         .trim('，', ',', '。', '；', ';')
 
@@ -206,14 +225,15 @@ object OrderScreenshotCleaner {
         return text.replace(MULTI_SPACE, " ").trim()
     }
 
-    /** 纯状态栏 / 平台横幅 / 倒计时 / UI 按钮行。 */
-    private fun isUiNoiseLine(line: String): Boolean =
+    /** 纯状态栏 / 平台横幅 / 倒计时 / 取送进度 / UI 按钮行。 */
+    fun isUiNoiseLine(line: String): Boolean =
         STATUS_TIME.matches(line) ||
             COUNTDOWN_LINE.matches(line) ||
             ETA_LINE.matches(line) ||
             PLATFORM_BANNER.matches(line) ||
             UI_BUTTON_LINE.matches(line) ||
-            HASH_ORDER_LINE.matches(line)
+            HASH_ORDER_LINE.matches(line) ||
+            DELIVERY_PROGRESS_LINE.matches(line)
 
     /** 手机状态栏（时间+网速/信号/电量、纯电量、单个地图按钮字）。 */
     private fun isStatusBarLine(line: String): Boolean {
@@ -265,10 +285,14 @@ object OrderScreenshotCleaner {
 
     /**
      * 识别取货商家店名（如「XX糕点店」「XX餐厅」），用于避免把商家误判为顾客送货地址。
-     * 含明确户室号/单元的地址行不算商家。
+     * 判定前先剥离尾部下拉箭头与括号分店后缀；含明确户室号/单元的地址行不算商家。
      */
     fun isLikelyMerchantLine(line: String): Boolean {
-        val value = line.trim()
+        var value = line.trim()
+        if (value.isEmpty()) return false
+        if (EXPLICIT_ROOM.containsMatchIn(value)) return false
+        // 剥离尾部下拉符号与末尾括号分店后缀后再判商家。
+        value = value.replace(TRAILING_ARROW_SUFFIX, "").replace(BRANCH_SUFFIX, "").trim()
         if (value.isEmpty()) return false
         if (EXPLICIT_ROOM.containsMatchIn(value)) return false
         return MERCHANT_SUFFIX.containsMatchIn(value)

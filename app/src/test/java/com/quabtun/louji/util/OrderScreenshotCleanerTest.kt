@@ -173,4 +173,21 @@ class OrderScreenshotCleanerTest {
             OrderScreenshotCleaner.stripSplitDistanceNoise("102号楼 3单元"),
         )
     }
+
+    @Test
+    fun merchantLineStripsArrowAndBranchSuffix() {
+        // 行尾下拉箭头 / 括号分店后缀剥离后再判商家。
+        assertTrue(OrderScreenshotCleaner.isLikelyMerchantLine("某糕点店 v"))
+        assertTrue(OrderScreenshotCleaner.isLikelyMerchantLine("某小吃馆(分店) >"))
+        assertTrue(OrderScreenshotCleaner.isLikelyMerchantLine("某小吃馆（二店）"))
+        // 含户室的真实地址不误判商家。
+        assertFalse(OrderScreenshotCleaner.isLikelyMerchantLine("某奶茶店旁 2单元301房"))
+    }
+
+    @Test
+    fun leadDistanceBeforeAddressIsStrippedButDoorplateKept() {
+        // 行首 2–4 位数字 + 空格 + 明确地名 → 剥除距离数字；门牌 `102号楼 M座` 原样保留。
+        assertEquals("清风巷 43号", OrderScreenshotCleaner.cleanLine("488 清风巷 43号"))
+        assertEquals("102号楼 M座", OrderScreenshotCleaner.cleanLine("102号楼 M座"))
+    }
 }

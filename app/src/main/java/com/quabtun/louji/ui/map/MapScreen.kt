@@ -68,6 +68,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -89,6 +91,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -112,6 +115,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -149,6 +153,7 @@ import com.quabtun.louji.util.formatFriendlyTime
 import com.quabtun.louji.util.placeDisplay
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.sqrt
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -163,6 +168,7 @@ fun MapScreen(
     focusRecordId: Long? = null,
     focusRecordTick: Int = 0,
     onFocusRecordConsumed: () -> Unit = {},
+    onEditRecord: (Long) -> Unit = {},
 ) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -242,6 +248,7 @@ fun MapScreen(
                 snackbar = snackbar,
                 context = context,
                 onOpenDetail = onOpenDetail,
+                onEditRecord = onEditRecord,
                 onCreateAt = onCreateAt,
                 onRequestPermission = {
                     permissionLauncher.launch(
@@ -287,6 +294,7 @@ private fun BoxScope.MapCanvas(
     onOpenDetail: (Long) -> Unit,
     onCreateAt: (String, Double, Double) -> Unit,
     onRequestPermission: () -> Unit,
+    onEditRecord: (Long) -> Unit = {},
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = LocalDensity.current.density
@@ -298,6 +306,7 @@ private fun BoxScope.MapCanvas(
     }
     var searchPanelOpen by rememberSaveable { mutableStateOf(false) }
     var showUnlocatedPanel by rememberSaveable { mutableStateOf(false) }
+    var showPinListSheet by rememberSaveable { mutableStateOf(false) }
     val clusterColor = MaterialTheme.colorScheme.primary
     val mapResult = remember {
         runCatching {
@@ -514,6 +523,27 @@ private fun BoxScope.MapCanvas(
             searchPanelOpen = false
             focusManager.clearFocus()
             val clusterId = marker.getObject() as? String
+            // 调整模式下点标点：仅平滑移动镜头，不篡改 selectedPin（保持中心大头针微调语义）。
+            if (viewModel.ui.value.adjustingLocation != null) {
+                runCatching {
+                    aMap.animateCamera(
+                        CameraUpdateFactory.newLatLng(marker.position),
+                        240L,
+                        null,
+                    )
+                }
+                return@setOnMarkerClickListener true
+            }
+            // 绑定模式下点标点：直接将该未定位记录绑定到该标点坐标。
+            val binding = viewModel.ui.value.bindingRecord
+            if (binding != null) {
+                viewModel.bindRecordToCoordinates(
+                    binding.recordId,
+                    marker.position.latitude,
+                    marker.position.longitude,
+                )
+                return@setOnMarkerClickListener true
+            }
             if (clusterId != null) {
                 val cluster = viewModel.ui.value.clusters.firstOrNull { it.id == clusterId }
                 viewModel.onClusterClick(clusterId)
@@ -543,10 +573,41 @@ private fun BoxScope.MapCanvas(
             }
             true
         }
-        aMap.setOnMapClickListener {
+        aMap.setOnMapClickListener { latLng ->
             searchPanelOpen = false
             focusManager.clearFocus()
             keyboard?.hide()
+            // 屏幕像素容错吸附：点击落在标点/聚合点 28dp 内视为点该标点，绝不误清空选中。
+            val hitCluster = ui.clusters.minByOrNull { cluster ->
+                val screen = runCatching {
+                    aMap.projection.toScreenLocation(
+                        LatLng(cluster.latitude, cluster.longitude),
+                    )
+                }.getOrNull()
+                if (screen == null) Double.MAX_VALUE else {
+                    val px = screen.x - aMap.projection.toScreenLocation(latLng).x
+                    val py = screen.y - aMap.projection.toScreenLocation(latLng).y
+                    sqrt((px * px + py * py).toDouble())
+                }
+            }
+            val hitDistance = hitCluster?.let { cluster ->
+                val screen = runCatching {
+                    aMap.projection.toScreenLocation(
+                        LatLng(cluster.latitude, cluster.longitude),
+                    )
+                }.getOrNull()
+                if (screen == null) Double.MAX_VALUE else {
+                    val px = screen.x - aMap.projection.toScreenLocation(latLng).x
+                    val py = screen.y - aMap.projection.toScreenLocation(latLng).y
+                    sqrt((px * px + py * py).toDouble())
+                }
+            }
+            if (hitCluster != null && hitDistance != null &&
+                hitDistance <= 28f * density
+            ) {
+                viewModel.onClusterClick(hitCluster.id)
+                return@setOnMapClickListener
+            }
             viewModel.clearSelection()
             viewModel.clearPickedPoint()
         }
@@ -855,7 +916,6 @@ private fun BoxScope.MapCanvas(
                         viewModel.searchPlaces(context, value)
                         searchPanelOpen = value.isNotBlank()
                     },
-                    modifier = Modifier.fillMaxWidth().testTag("map_search"),
                     placeholder = {
                         Text(
                             text = "搜位置、房号或备注",
@@ -879,15 +939,56 @@ private fun BoxScope.MapCanvas(
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     textStyle = MaterialTheme.typography.bodyMedium,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = {
+                        // 点键盘搜索：优先聚焦已有点位，其次未定位记录，其次地图地点。
+                        val pinned = ui.searchMatchedPins.firstOrNull()
+                        val unlocated = ui.searchMatchedUnlocated.firstOrNull()
+                        val place = ui.placeSuggestions.firstOrNull()
+                        when {
+                            pinned != null -> {
+                                searchPanelOpen = false
+                                focusManager.clearFocus()
+                                keyboard?.hide()
+                                viewModel.focusSearchPin(pinned)
+                            }
+                            unlocated != null -> {
+                                searchPanelOpen = false
+                                focusManager.clearFocus()
+                                keyboard?.hide()
+                                viewModel.startAdjustingUnlocated(context, unlocated, mapCenter)
+                            }
+                            place != null -> {
+                                searchPanelOpen = false
+                                focusManager.clearFocus()
+                                keyboard?.hide()
+                                viewModel.selectPlaceSuggestion(place)
+                            }
+                            else -> {
+                                scope.launch {
+                                    snackbar.showSnackbar("未找到「${ui.searchQuery}」对应点位")
+                                }
+                            }
+                        }
+                    }),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = Color.Transparent,
                         unfocusedBorderColor = Color.Transparent,
                         focusedContainerColor = Color.Transparent,
                         unfocusedContainerColor = Color.Transparent,
                     ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("map_search")
+                        .onFocusChanged { state ->
+                            if (state.isFocused && ui.searchQuery.isNotBlank()) {
+                                searchPanelOpen = true
+                            }
+                        },
                 )
             }
             Surface(
+                onClick = { showPinListSheet = true },
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                 contentColor = MaterialTheme.colorScheme.onSurface,
@@ -909,14 +1010,26 @@ private fun BoxScope.MapCanvas(
         val localMatches = if (ui.searchQuery.isBlank()) {
             emptyList()
         } else {
-            ui.filteredMarkers.take(6)
+            ui.searchMatchedPins.take(8)
         }
+        val unlocatedMatches = if (ui.searchQuery.isBlank()) {
+            emptyList()
+        } else {
+            ui.searchMatchedUnlocated.take(4)
+        }
+        val showEmptyState = ui.searchQuery.isNotBlank() &&
+            !ui.searchingPlaces &&
+            localMatches.isEmpty() &&
+            unlocatedMatches.isEmpty() &&
+            ui.placeSuggestions.isEmpty()
         AnimatedVisibility(
             visible = searchPanelOpen &&
                 ui.searchQuery.isNotBlank() &&
                 (ui.searchingPlaces ||
                     localMatches.isNotEmpty() ||
-                    ui.placeSuggestions.isNotEmpty()),
+                    unlocatedMatches.isNotEmpty() ||
+                    ui.placeSuggestions.isNotEmpty() ||
+                    showEmptyState),
             enter = fadeIn(),
             exit = fadeOut(),
         ) {
@@ -956,7 +1069,7 @@ private fun BoxScope.MapCanvas(
                     }
                     if (localMatches.isNotEmpty()) {
                         Text(
-                            text = "记录",
+                            text = "已有点位",
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
@@ -973,21 +1086,53 @@ private fun BoxScope.MapCanvas(
                                     )
                                 },
                                 title = pin.location.ifBlank { "未命名位置" },
-                                subtitle = placeDisplay(pin.floor, pin.roomNo) +
-                                    " · " + formatFriendlyTime(pin.updatedAt),
+                                subtitle = listOf(
+                                    placeDisplay(pin.floor, pin.roomNo).ifBlank { null },
+                                    pin.phoneTail.takeIf { it.isNotBlank() }?.let { "尾号$it" },
+                                ).filterNotNull().joinToString(" · "),
                                 tag = "map_search_local_${pin.recordId}",
                                 onClick = {
                                     searchPanelOpen = false
                                     focusManager.clearFocus()
                                     keyboard?.hide()
-                                    focusPin(pin)
+                                    viewModel.focusSearchPin(pin)
+                                },
+                            )
+                        }
+                    }
+                    if (unlocatedMatches.isNotEmpty()) {
+                        Text(
+                            text = "未定位记录",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        unlocatedMatches.forEach { record ->
+                            MapSearchRow(
+                                icon = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_pin),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                title = record.location.ifBlank { "未命名位置" },
+                                subtitle = "去地图定位",
+                                tag = "map_search_unlocated_${record.recordId}",
+                                onClick = {
+                                    searchPanelOpen = false
+                                    focusManager.clearFocus()
+                                    keyboard?.hide()
+                                    viewModel.startAdjustingUnlocated(context, record, mapCenter)
                                 },
                             )
                         }
                     }
                     if (ui.placeSuggestions.isNotEmpty()) {
                         Text(
-                            text = "地点",
+                            text = "地图地点",
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
@@ -1014,6 +1159,14 @@ private fun BoxScope.MapCanvas(
                                 },
                             )
                         }
+                    }
+                    if (showEmptyState) {
+                        Text(
+                            text = "未找到匹配的已有点位或地点",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -1436,6 +1589,7 @@ private fun BoxScope.MapCanvas(
                         }
                     },
                     onOpenDetail = { onOpenDetail(pin.recordId) },
+                    onEditRecord = { onEditRecord(pin.recordId) },
                     onAdjustLocation = { viewModel.startAdjustingPin(context, pin) },
                     onNavigate = {
                         val opened = ExternalMapNavigator.openNavigation(
@@ -1513,6 +1667,78 @@ private fun BoxScope.MapCanvas(
                 onOpenDetail = { record -> onOpenDetail(record.recordId) },
                 onClose = { showUnlocatedPanel = false },
             )
+        }
+    }
+
+    // 点位总览列表（右下角「N 个点位」胶囊点开）：可点选直达或一键编辑。
+    if (showPinListSheet) {
+        val sheetState = rememberModalBottomSheetState()
+        ModalBottomSheet(
+            onDismissRequest = { showPinListSheet = false },
+            sheetState = sheetState,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 480.dp),
+            ) {
+                Text(
+                    text = "已有点位（${ui.filteredMarkers.size}）",
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (ui.filteredMarkers.isEmpty()) {
+                    Text(
+                        text = "还没有带坐标的记录。",
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                        items(ui.filteredMarkers) { pin ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showPinListSheet = false
+                                        viewModel.focusSearchPin(pin)
+                                    }
+                                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = pin.location.ifBlank { "未命名位置" },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = listOf(
+                                            placeDisplay(pin.floor, pin.roomNo).ifBlank { null },
+                                            pin.phoneTail.takeIf { it.isNotBlank() }?.let { "尾号$it" },
+                                        ).filterNotNull().joinToString(" · "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        showPinListSheet = false
+                                        onEditRecord(pin.recordId)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                ) { Text("编辑", maxLines = 1) }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
         }
     }
 }
@@ -1988,6 +2214,7 @@ private fun SelectedPinCard(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onOpenDetail: () -> Unit,
+    onEditRecord: () -> Unit,
     onAdjustLocation: () -> Unit,
     onNavigate: () -> Unit,
 ) {
@@ -2144,25 +2371,37 @@ private fun SelectedPinCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Button(
+                    onClick = onEditRecord,
+                    modifier = Modifier.weight(1f).height(44.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) { Text("编辑记录", maxLines = 1, fontSize = 12.sp) }
                 OutlinedButton(
                     onClick = onAdjustLocation,
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .height(44.dp)
                         .testTag("map_adjust_location"),
-                    shape = RoundedCornerShape(12.dp),
-                ) { Text("修改位置") }
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) { Text("修改位置", maxLines = 1, fontSize = 12.sp) }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(
                     onClick = onOpenDetail,
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                ) { Text("查看详情") }
+                    modifier = Modifier.weight(1f).height(44.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) { Text("详情", maxLines = 1, fontSize = 12.sp) }
                 Button(
                     onClick = onNavigate,
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                ) { Text("导航过去") }
+                    modifier = Modifier.weight(1f).height(44.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) { Text("导航", maxLines = 1, fontSize = 12.sp) }
             }
         }
     }
@@ -2913,13 +3152,15 @@ private object MapPinIcons {
         ringColor: Color?,
         density: Float,
     ): Bitmap {
-        val radiusDp = if (selected) 8.5f else 6f
+        // 视觉圆点：未选中 7.5dp / 选中 10dp（清晰易辨），整个画布强制 ≥48dp 保证点击热区。
+        val radiusDp = if (selected) 10f else 7.5f
         val ringDp = if (ringColor != null) 1.6f else 0f
         val haloDp = if (selected) 4f else 0f
         val borderDp = 1.5f
         val paddingDp = 2f
         val extentDp = radiusDp + ringDp + borderDp + haloDp + paddingDp
-        val size = (extentDp * 2f * density).roundToInt().coerceAtLeast(1)
+        val size = (extentDp * 2f * density).roundToInt()
+            .coerceAtLeast((48f * density).roundToInt())
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -2974,7 +3215,8 @@ private object MapPinIcons {
         val borderDp = 1.5f
         val paddingDp = 2f
         val extentDp = radiusDp + stackDp + ringDp + borderDp + paddingDp
-        val size = (extentDp * 2f * density).roundToInt().coerceAtLeast(1)
+        val size = (extentDp * 2f * density).roundToInt()
+            .coerceAtLeast((48f * density).roundToInt())
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)

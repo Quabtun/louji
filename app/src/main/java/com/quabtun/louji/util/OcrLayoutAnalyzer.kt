@@ -58,15 +58,12 @@ object OcrLayoutAnalyzer {
     )
 
     private val STATUS_HINT = Regex("(?i)KB/S|MB/S|B/S|[45]G")
-    private val LEFT_DISTANCE_ONLY = Regex("""^(?:\d{1,4}(?:\.\d+)?|m|M|km|KM|米|公里)$""")
-    private val MERCHANT_SUFFIX = Regex(
-        "(?:店|餐厅|饭店|饭庄|茶饮|奶茶|咖啡|蛋糕|糕点|烘焙|甜品|烧烤|火锅" +
-            "|面馆|粉馆|饺子馆|超市|便利店|药房|药店|水果店|鲜花店|零食铺" +
-            "|炸鸡|汉堡|披萨|小厨|粥铺)\\s*$",
+    private val LEFT_DISTANCE_ONLY = Regex(
+        """^(?:\d{1,4}(?:\.\d+)?(?:\s*(?:m|M|km|KM|米|公里))?|m|M|km|KM|米|公里)$""",
     )
-
-    /** 明确户室/单元信息：含这些的行是真实地址，不能当商家。 */
-    private val EXPLICIT_ROOM = Regex("""\d{3,4}\s*(?:室|房|号房)|单元""")
+    /** 最右侧独立 UI 按钮框。 */
+    private val RIGHT_UI_BUTTON = Regex("^(?:导航|拨打电话|复制)$")
+    private val HASH_ONLY = Regex("^#\\s*\\d{1,4}$")
 
     /** 多空格收敛（顶层常量，避免循环内每次新建）。 */
     private val MULTI_SPACE = Regex("""\s{2,}""")
@@ -98,31 +95,42 @@ object OcrLayoutAnalyzer {
             box.centerY in orderTop..orderBottom && box.top <= orderBottom
         }
         val rows = groupRows(coreBoxes)
-            .map { row -> row.filterNot { box -> isLeftDistanceBox(row, box, imageWidth) } }
+            .map { row -> row.filterNot { box -> isLeftDistanceBox(row, box, imageWidth) || isRightUiButton(box, imageWidth) } }
             .filter { it.isNotEmpty() }
 
         val usableRows = rows.filter { row ->
             val text = row.joinToString(" ") { it.text }.trim()
-            text.isNotEmpty() && !NOISE_LINE.matches(text) && !isStatusText(text)
+            text.isNotEmpty() &&
+                !NOISE_LINE.matches(text) &&
+                !isStatusText(text) &&
+                !HASH_ONLY.matches(text) &&
+                !HEADER_BANNER_ANCHOR.containsMatchIn(text) &&
+                !OrderScreenshotCleaner.isUiNoiseLine(text) &&
+                !OrderScreenshotCleaner.isMapOverlayLine(text)
         }
         val medianHeight = medianOf(usableRows.flatten().map { it.height })
 
         val taggedLines = mutableListOf<String>()
         val coreLines = mutableListOf<String>()
         usableRows.forEach { row ->
-            val text = row.sortedBy { it.left }
+            val rawText = row.sortedBy { it.left }
                 .map { it.text.trim() }
                 .filter { it.isNotEmpty() }
                 .joinToString(" ")
                 .replace(MULTI_SPACE, " ")
                 .trim()
-            if (text.isEmpty()) return@forEach
+            if (rawText.isEmpty()) return@forEach
+            // 每行组装后统一走 cleanLine 再入核心区与标注区，二次去噪残留距离/箭头/UI 后缀。
+            val text = OrderScreenshotCleaner.cleanLine(rawText)
+            if (text.isEmpty() || HASH_ONLY.matches(text)) return@forEach
             coreLines += text
             val maxHeight = row.maxOfOrNull { it.height } ?: 0
-            // 商家判定：含明确户室/单元的行是真实地址，绝不算商家。
-            val isMerchant = MERCHANT_SUFFIX.containsMatchIn(text) &&
-                !EXPLICIT_ROOM.containsMatchIn(text)
+            // 商家判定统一复用清洁器（含户室保护 + 尾箭头/分店后缀剥离）。
+            val isMerchant = OrderScreenshotCleaner.isLikelyMerchantLine(text)
             val isLargeHeadline = !isMerchant &&
+                !PHONE_TAIL_ANCHOR.containsMatchIn(text) &&
+                text.any { it in '\u4e00'..'\u9fa5' } &&
+                text.length >= 4 &&
                 medianHeight > 0 && maxHeight >= medianHeight * 1.25
             val prefix = buildString {
                 if (isLargeHeadline) append("[大字主地址] ")
@@ -150,15 +158,24 @@ object OcrLayoutAnalyzer {
 
     /**
      * 订单核心区起点，按「锚点相对地址的位置」分三级：
-     * 1) 头部横幅（倒计时/预计送达/订单号）在地址**上方** → 取其 bottom，排除横幅本身；
+     * 1) 头部横幅（倒计时/预计送达/订单号）在地址**上方** → 取下界参考内**最靠下**命中者的 bottom，
+     *    彻底排除夹在中间的地图碎片、`9栋`、倒计时和 `#4`；
      * 2) 无横幅但有「收货地址：」标签 → 取该行 **top**，把标签与地址一起纳入；
-     * 3) 只有「尾号」行（在地址**下方**）→ 取尾号行上方（含最多 3 个邻行），绝不从尾号下方起算；
+     * 3) 只有「尾号」行（在地址**下方**）→ 取尾号行上方紧邻行，绝不从尾号下方起算；
      * 4) 都没有 → 按图片高度比例兜底。
      */
     private fun resolveOrderTop(boxes: List<OcrLineBox>, imageHeight: Int): Int {
+        // 下界参考：最早的尾号行或底部货品/操作栏锚点（没有则为图片高度）。
+        val lowerBound = boxes
+            .filter {
+                PHONE_TAIL_ANCHOR.containsMatchIn(it.text) ||
+                    BOTTOM_ANCHOR.containsMatchIn(it.text.trim())
+            }
+            .minOfOrNull { it.top } ?: imageHeight
+
         val header = boxes
-            .filter { HEADER_BANNER_ANCHOR.containsMatchIn(it.text) }
-            .minByOrNull { it.top }
+            .filter { it.bottom <= lowerBound && HEADER_BANNER_ANCHOR.containsMatchIn(it.text) }
+            .maxByOrNull { it.bottom }
         if (header != null) return header.bottom
 
         val addressLabel = boxes
@@ -204,21 +221,25 @@ object OcrLayoutAnalyzer {
         return anchor?.top ?: imageHeight
     }
 
-    /** 左栏独立距离框：靠左、窄、纯距离数字且与右侧主文本有间距。 */
+    /** 左栏独立距离框：靠左、窄、纯距离数字且与右侧主文本有间距；支持同行内多个堆叠距离框。 */
     private fun isLeftDistanceBox(
         row: List<OcrLineBox>,
         box: OcrLineBox,
         imageWidth: Int,
     ): Boolean {
-        if (row.size < 2 || imageWidth <= 0) return false
+        if (imageWidth <= 0) return false
         val sorted = row.sortedBy { it.left }
-        if (sorted.first() !== box) return false
-        val next = sorted[1]
-        val narrow = box.left < imageWidth * 0.16f &&
-            (box.right - box.left) < imageWidth * 0.18f
-        val gap = next.left - box.right >= box.height * 0.6f
-        return narrow && gap && LEFT_DISTANCE_ONLY.matches(box.text.trim())
+        val narrow = box.left < imageWidth * 0.18f &&
+            box.right < imageWidth * 0.26f
+        if (!narrow || !LEFT_DISTANCE_ONLY.matches(box.text.trim())) return false
+        // 后面仍存在右侧正文框才剥除，避免整行只有一个距离框时误删。
+        return sorted.any { it !== box && it.left >= box.right - box.height * 0.2f }
     }
+
+    /** 最右侧独立 UI 按钮框（导航/拨打电话/复制）。 */
+    private fun isRightUiButton(box: OcrLineBox, imageWidth: Int): Boolean =
+        imageWidth > 0 && box.left > imageWidth * 0.72f &&
+            RIGHT_UI_BUTTON.matches(box.text.trim())
 
     private fun extractLandmarks(boxes: List<OcrLineBox>): List<String> {
         val result = linkedSetOf<String>()

@@ -381,4 +381,38 @@ class MapModelsTest {
         assertFalse(searching.copy(searchingAddress = false).searchingAddress)
         assertTrue(searching.copy(searchingAddress = false).resolvingAddress)
     }
+
+    @Test
+    fun mapRecordPinAndUnlocatedKeepPhoneTailDefaultAndFilterNotRegressed() {
+        // 新增 phoneTail 字段带默认空串，旧构造方式（不传 phoneTail）100% 向后兼容。
+        val located = MapRecordPin(
+            recordId = 1L,
+            location = "阳光花园 3栋",
+            floor = "3",
+            roomNo = "301",
+            noStairs = TriState.YES,
+            willComeDown = TriState.UNKNOWN,
+            doorIntact = DoorStatus.UNKNOWN,
+            canOpenFromAbove = DoorOpenOption.UNKNOWN,
+            remark = "",
+            latitude = 31.0,
+            longitude = 121.0,
+            updatedAt = 0L,
+        )
+        assertEquals("", located.phoneTail)
+        val unlocated = MapUnlocatedRecord(
+            recordId = 2L,
+            location = "清风巷 43号",
+            floor = "4",
+            roomNo = "401",
+            noStairs = TriState.NO,
+            trustList = TrustList.WHITELIST,
+            updatedAt = 0L,
+        )
+        assertEquals("", unlocated.phoneTail)
+        // 带尾号时筛选可命中尾号，过滤逻辑不回归。
+        val withTail = located.copy(phoneTail = "4624")
+        assertTrue(MapPinFiltering.matchesQuery(withTail, "4624"))
+        assertTrue(MapPinFiltering.matchesQuery(withTail, "阳光花园 301"))
+    }
 }

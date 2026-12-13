@@ -98,6 +98,7 @@ class MapViewModel(
                             longitude = longitude,
                             updatedAt = record.updatedAt,
                             trustList = record.trustList,
+                            phoneTail = record.phoneTail,
                         )
                     } else if (record.location.isNotBlank()) {
                         unlocated += MapUnlocatedRecord(
@@ -108,6 +109,7 @@ class MapViewModel(
                             noStairs = record.noStairs,
                             trustList = record.trustList,
                             updatedAt = record.updatedAt,
+                            phoneTail = record.phoneTail,
                         )
                     }
                 }
@@ -169,6 +171,30 @@ class MapViewModel(
             },
             expandedClusterId = null,
         )
+    }
+
+    /** 搜索面板点选已有点位：清搜索、重置可能冲突的筛选、选中并平滑聚焦该点。 */
+    fun focusSearchPin(pin: MapRecordPin) {
+        val state = _ui.value
+        val pinHiddenByFilter = !MapPinFiltering.matchesFilter(pin, state.filter) ||
+            !MapPinFiltering.matchesTrustFilter(pin, state.trustFilter)
+        val nextFilter = if (pinHiddenByFilter) MapPinFilter.ALL else state.filter
+        val nextTrust = if (pinHiddenByFilter) MapTrustFilter.ALL else state.trustFilter
+        _ui.update {
+            it.copy(
+                filter = nextFilter,
+                trustFilter = nextTrust,
+                searchQuery = "",
+                placeSuggestions = emptyList(),
+                searchingPlaces = false,
+                selectedPin = pin,
+                expandedClusterId = null,
+                pickedPoint = null,
+            ).withDerived()
+        }
+        viewModelScope.launch {
+            _cameraMoveEvent.emit(MapCameraTarget(pin.latitude, pin.longitude, 17f))
+        }
     }
 
     /** Select a row from the expanded cluster list, keeping the list for a back gesture. */
@@ -959,16 +985,34 @@ class MapViewModel(
             return
         }
         geocodeJob?.cancel()
+        // 不再把 searchQuery 写回（那会让周边已有点位全部消失）；改为清空搜索并聚焦。
+        val nearby = _ui.value.allMarkers
+            .filter {
+                MapPinClustering.distanceMeters(
+                    it.latitude, it.longitude,
+                    suggestion.latitude, suggestion.longitude,
+                ) <= 80.0
+            }
+            .minByOrNull {
+                MapPinClustering.distanceMeters(
+                    it.latitude, it.longitude,
+                    suggestion.latitude, suggestion.longitude,
+                )
+            }
         _ui.update { state ->
             state.copy(
-                selectedPin = null,
+                selectedPin = nearby,
                 expandedClusterId = null,
-                pickedPoint = PickedMapPoint(
-                    latitude = suggestion.latitude,
-                    longitude = suggestion.longitude,
-                    address = suggestion.name,
-                ),
-                searchQuery = suggestion.name,
+                pickedPoint = if (nearby == null) {
+                    PickedMapPoint(
+                        latitude = suggestion.latitude,
+                        longitude = suggestion.longitude,
+                        address = suggestion.name,
+                    )
+                } else {
+                    null
+                },
+                searchQuery = "",
                 placeSuggestions = emptyList(),
                 searchingPlaces = false,
             ).withDerived()
@@ -1009,6 +1053,17 @@ class MapViewModel(
             clusters = clusters,
             selectedPin = selected,
             expandedClusterId = expanded,
+            // 搜索直接面向全量已有记录，不受爬楼/名单筛选屏蔽。
+            searchMatchedPins = if (searchQuery.isNotBlank()) {
+                allMarkers.filter { MapPinFiltering.matchesQuery(it, searchQuery) }.take(8)
+            } else {
+                emptyList()
+            },
+            searchMatchedUnlocated = if (searchQuery.isNotBlank()) {
+                unlocatedRecords.filter { MapPinFiltering.matchesUnlocatedQuery(it, searchQuery) }.take(4)
+            } else {
+                emptyList()
+            },
         )
     }
 

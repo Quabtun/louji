@@ -126,6 +126,8 @@ fun RecordEditScreen(
     val scope = rememberCoroutineScope()
     val statusColors = LocalLouJiStatusColors.current
     val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
 
     var showDiscardDialog by remember { mutableStateOf(false) }
     var showMediaSheet by remember { mutableStateOf(false) }
@@ -169,7 +171,7 @@ fun RecordEditScreen(
         label: String,
         afterApply: (() -> Unit)? = null,
     ) {
-        val diff = ui.draft.pendingDiff(parsed)
+        val diff = ui.draft.pendingDiff(parsed, locationAutoFilled = ui.locationAutoFilled)
         if (diff.isEmpty()) {
             viewModel.applyParsed(parsed, overwrite = true)
             afterApply?.invoke()
@@ -309,6 +311,7 @@ fun RecordEditScreen(
         return
     }
 
+    Box(Modifier.fillMaxSize()) {
     Scaffold(
         modifier = Modifier
             .testTag("record_edit")
@@ -451,6 +454,9 @@ fun RecordEditScreen(
                             IconButton(
                                 onClick = {
                                     if (addressGeocoder != null) {
+                                        // 先收起软键盘并清焦点，再展开同窗悬浮地图，避免键盘遮挡/误触。
+                                        focusManager.clearFocus()
+                                        keyboard?.hide()
                                         showVerifyMap = true
                                     } else {
                                         viewModel.resolveLocationCoordinates(force = true)
@@ -1231,6 +1237,7 @@ fun RecordEditScreen(
             },
         )
     }
+    }
 }
 
 @Composable
@@ -1340,14 +1347,18 @@ private fun climbNotePlaceholder(noStairs: TriState): String =
     }
 
 /** Human-readable diff of filled fields the incoming parse would replace. */
-internal fun RecordDraft.pendingDiff(parsed: ParsedOrder): List<String> = buildList {
+internal fun RecordDraft.pendingDiff(
+    parsed: ParsedOrder,
+    locationAutoFilled: Boolean = false,
+): List<String> = buildList {
     fun cmp(label: String, current: String, incoming: String?) {
         val next = incoming?.trim().orEmpty()
         if (next.isNotEmpty() && current.isNotBlank() && current.trim() != next) {
             add("· $label：${current.trim()} → $next")
         }
     }
-    cmp("位置", location, parsed.location)
+    // 自动定位占坑的 location 不触发覆盖确认弹窗。
+    if (!locationAutoFilled) cmp("位置", location, parsed.location)
     cmp("尾号", phoneTail, parsed.phoneTail)
     cmp("楼层", floor, parsed.floor)
     cmp("房号", roomNo, parsed.roomNo)
