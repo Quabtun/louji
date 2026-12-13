@@ -446,6 +446,35 @@ class GitHubUpdaterDownloadTest {
         assertFalse(File(cacheRoot, "louji-2.2.1.apk").isFile)
     }
 
+    @Test
+    fun perApkChecksumWithBinaryAsteriskMarkerIsAccepted() {
+        // GNU sha256sum 二进制模式写成 "<hash> *<name>"，星号不得导致校验解析失败。
+        clearMeta()
+        val sha = updater.sha256(apkBytes.toFile("asterisk.png"))
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                if (request.path!!.endsWith(".sha256")) {
+                    return MockResponse().setResponseCode(200)
+                        .setBody("$sha *louji-9.9.9-arm64-v8a.apk\n")
+                }
+                return MockResponse().setResponseCode(200).setBody(okio.Buffer().write(apkBytes))
+            }
+        }
+        val info = UpdateInfo(
+            versionName = "9.9.9",
+            notes = "",
+            apkUrl = server.url("/apk/louji-9.9.9-arm64-v8a.apk").toString(),
+            apkSize = apkBytes.size.toLong(),
+            sha256Url = server.url("/louji-9.9.9-arm64-v8a.apk.sha256").toString(),
+            apkName = "louji-9.9.9-arm64-v8a.apk",
+        )
+
+        val file = runBlockingDispatch { updater.download(info) }
+
+        assertEquals(apkBytes.size.toLong(), file.length())
+        assertTrue(updater.inspectCachedUpdate("2.2.0") is CachedUpdate.Ready)
+    }
+
     private fun partialFile(name: String): File = File(cacheRoot, name)
 
     private fun ByteArray.toFile(name: String): File =
@@ -606,6 +635,82 @@ class UpdateViewModelBehaviorTest {
         gate.countDown()
         awaitReady()
         assertTrue(viewModel.state.value is UpdateUiState.Ready)
+        assertTrue(viewModel.sheetVisible.value)
+    }
+
+    @Test
+    fun transientServerErrorIsRetriedOnceAndStillBecomesReady() {
+        // 第一次请求 500（模拟切网/抖动），VM 必须自动重试一次并成功，绝不静默停在 0%。
+        var apkRequests = 0
+        server.dispatcher = object : Dispatcher() {
+            private val releaseJson =
+                """{"tag_name":"v9.9.9","body":"new",
+                    "assets":[{"name":"louji-9.9.9.apk",
+                    "browser_download_url":"${server.url("/apk/louji-9.9.9.apk")}",
+                    "size":${vmApkBytes.size}}]}"""
+
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                if (request.path!!.endsWith(".apk")) {
+                    apkRequests++
+                    if (apkRequests == 1) {
+                        MockResponse().setResponseCode(500)
+                    } else {
+                        MockResponse().setResponseCode(200)
+                            .setBody(okio.Buffer().write(vmApkBytes))
+                    }
+                } else {
+                    MockResponse().setResponseCode(200).setBody(releaseJson)
+                }
+        }
+
+        viewModel.checkNow()
+        awaitStateSettled()
+        assertTrue(viewModel.state.value is UpdateUiState.Available)
+
+        viewModel.download()
+        awaitReady()
+
+        assertEquals("首次 500 后应自动重试一次", 2, apkRequests)
+        val state = viewModel.state.value
+        assertTrue("expected Ready, was $state", state is UpdateUiState.Ready)
+        assertEquals(vmApkBytes.size.toLong(), (state as UpdateUiState.Ready).file.length())
+    }
+
+    @Test
+    fun persistentFailureSurfacesReasonInsteadOfSilentZeroPercent() {
+        // 连续失败（模拟无网络/代理阻断）：状态必须是带原因的 Paused，而不是无解释的 0%。
+        server.dispatcher = object : Dispatcher() {
+            private val releaseJson =
+                """{"tag_name":"v9.9.9","body":"new",
+                    "assets":[{"name":"louji-9.9.9.apk",
+                    "browser_download_url":"${server.url("/apk/louji-9.9.9.apk")}",
+                    "size":${vmApkBytes.size}}]}"""
+
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                if (request.path!!.endsWith(".apk")) {
+                    MockResponse().setResponseCode(500)
+                } else {
+                    MockResponse().setResponseCode(200).setBody(releaseJson)
+                }
+        }
+
+        viewModel.checkNow()
+        awaitStateSettled()
+        assertTrue(viewModel.state.value is UpdateUiState.Available)
+
+        viewModel.download()
+        kotlinx.coroutines.runBlocking {
+            withTimeout(30_000) {
+                while (viewModel.state.value !is UpdateUiState.Paused) {
+                    mainDispatcher.scheduler.advanceUntilIdle()
+                    if (viewModel.state.value !is UpdateUiState.Paused) Thread.sleep(50)
+                }
+            }
+        }
+
+        val state = viewModel.state.value as UpdateUiState.Paused
+        assertTrue("失败原因必须可见：${state.message}", state.message.isNotBlank())
+        assertTrue("应提示可继续下载：${state.message}", state.message.contains("继续下载"))
         assertTrue(viewModel.sheetVisible.value)
     }
 

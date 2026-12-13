@@ -24,9 +24,17 @@ sealed interface UpdateUiState {
     /** A newer APK is fully cached — installable without any network. */
     data class Ready(val info: UpdateInfo, val file: File) : UpdateUiState
 
-    /** Download stopped (paused / minimized / killed) with `.part` bytes kept on disk. */
-    data class Paused(val info: UpdateInfo, val downloadedBytes: Long, val totalBytes: Long) :
-        UpdateUiState
+    /**
+     * Download stopped (paused / minimized / killed / transient failure) with `.part` bytes
+     * kept on disk. [message] carries the human-readable reason when the stop was a failure,
+     * so the sheet never shows a bare "0%" with no explanation.
+     */
+    data class Paused(
+        val info: UpdateInfo,
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+        val message: String = "",
+    ) : UpdateUiState
 
     data class Downloading(
         val info: UpdateInfo,
@@ -207,25 +215,22 @@ class UpdateViewModel(
         showSheet()
         downloadJob = viewModelScope.launch {
             try {
-                val file = updater.download(
-                    info = info,
-                    forceRestart = forceRestart,
-                    onProgress = { downloaded: Long, total: Long ->
-                        if (generation == downloadGeneration && !downloadPaused) {
-                            val fraction = if (total > 0) {
-                                (downloaded.toFloat() / total).coerceIn(0f, 1f)
-                            } else {
-                                0f
-                            }
-                            _state.value = UpdateUiState.Downloading(
-                                info = info,
-                                progress = fraction,
-                                downloadedBytes = downloaded,
-                                totalBytes = total,
-                            )
+                val file = downloadWithRetry(info = info, forceRestart = forceRestart) {
+                        downloaded: Long, total: Long ->
+                    if (generation == downloadGeneration && !downloadPaused) {
+                        val fraction = if (total > 0) {
+                            (downloaded.toFloat() / total).coerceIn(0f, 1f)
+                        } else {
+                            0f
                         }
-                    },
-                )
+                        _state.value = UpdateUiState.Downloading(
+                            info = info,
+                            progress = fraction,
+                            downloadedBytes = downloaded,
+                            totalBytes = total,
+                        )
+                    }
+                }
                 if (generation == downloadGeneration) {
                     _state.value = UpdateUiState.Ready(info, file)
                     // Download finished while minimized: surface it again so the rider can install.
@@ -250,16 +255,69 @@ class UpdateViewModel(
                         )
                         _sheetVisible.value = true
                     } else {
-                        // Keep the partial bytes visible as paused, not as a dead end.
+                        // 保留 .part 以便续传；同时把真实原因告诉用户，绝不静默停在 0%。
                         _state.value = UpdateUiState.Paused(
                             info = info,
                             downloadedBytes = currentPartialBytes(info),
                             totalBytes = info.apkSize,
+                            message = "下载中断：${downloadFailureReason(error)}，可点「继续下载」重试",
                         )
+                        _sheetVisible.value = true
                     }
                 }
             }
         }
+    }
+
+    /**
+     * Runs the download once, retrying a single time for transient network errors
+     * (timeouts / DNS / connection reset). The updater keeps the `.part`, so a retry resumes
+     * instead of restarting. Integrity and security refusals are never retried.
+     */
+    private suspend fun downloadWithRetry(
+        info: UpdateInfo,
+        forceRestart: Boolean,
+        onProgress: (Long, Long) -> Unit,
+    ): File {
+        var attempt = 0
+        while (true) {
+            try {
+                return updater.download(
+                    info = info,
+                    forceRestart = forceRestart,
+                    onProgress = onProgress,
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                // 一次切网/超时不应让用户永远停在 0%；第二轮仍失败才交给 UI 提示。
+                if (attempt == 0 && isTransientDownloadError(error)) {
+                    attempt++
+                    continue
+                }
+                throw error
+            }
+        }
+    }
+
+    /** 只对真正的网络抖动自动重试；校验失败、地址不受信任、包过大、4xx 一律不重试。 */
+    private fun isTransientDownloadError(error: Throwable): Boolean {
+        if (error !is java.io.IOException) return false
+        val message = error.message.orEmpty()
+        if (message.contains("校验") || message.contains("不受信任") || message.contains("过大")) {
+            return false
+        }
+        if (Regex("HTTP 4\\d\\d").containsMatchIn(message)) return false
+        return true
+    }
+
+    /** 把底层异常翻译成用户能看懂的原因（不放堆栈、不带 URL）。 */
+    private fun downloadFailureReason(error: Throwable): String = when (error) {
+        is java.net.SocketTimeoutException -> "网络超时"
+        is java.net.UnknownHostException -> "无法解析服务器地址，请检查网络或代理"
+        is javax.net.ssl.SSLException -> "加密连接失败，请检查网络或代理"
+        is java.net.ConnectException -> "连接服务器失败"
+        else -> error.message?.takeIf { it.isNotBlank() } ?: "网络异常"
     }
 
     /** Pauses the running download without deleting anything on disk. */

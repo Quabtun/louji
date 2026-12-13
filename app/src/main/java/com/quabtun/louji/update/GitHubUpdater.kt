@@ -533,9 +533,12 @@ class GitHubUpdater(
                 .filter { it.isNotBlank() }
                 .toList()
             // Combined format: "<hash>  <fileName>" per line — match our exact apk name.
+            // GNU sha256sum 二进制模式写成 "<hash> *<fileName>"，星号必须先剥掉再比对。
             lines.firstOrNull { line ->
                 val parts = line.split(Regex("\\s+"))
-                parts.size >= 2 && parts[1].equals(apkName, ignoreCase = true) && valid(parts[0])
+                parts.size >= 2 &&
+                    parts[1].removePrefix("*").equals(apkName, ignoreCase = true) &&
+                    valid(parts[0])
             }?.let { return it.split(Regex("\\s+")).first() }
             // Single-checksum file: exactly one line whose first token is a hash.
             if (lines.size == 1) {

@@ -170,6 +170,14 @@ fun UpdateSheet(
                 }
 
                 is UpdateUiState.Paused -> {
+                    if (state.message.isNotBlank()) {
+                        Text(
+                            text = state.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
                     Text(
                         text = when {
                             state.totalBytes > 0 -> {

@@ -322,12 +322,17 @@ fun SettingsScreen(
                                     is UpdateUiState.Downloading ->
                                         "后台正在下载 ${(update.progress * 100).toInt()}%"
                                     is UpdateUiState.Paused -> {
-                                        val percent = if (update.totalBytes > 0) {
-                                            (update.downloadedBytes * 100 / update.totalBytes).toInt()
+                                        if (update.message.isNotBlank()) {
+                                            update.message
                                         } else {
-                                            0
+                                            val percent = if (update.totalBytes > 0) {
+                                                (update.downloadedBytes * 100 / update.totalBytes)
+                                                    .toInt()
+                                            } else {
+                                                0
+                                            }
+                                            "下载已暂停（$percent%）"
                                         }
-                                        "下载已暂停（$percent%）"
                                     }
                                     is UpdateUiState.Checking -> "正在检查…"
                                     else -> "从 GitHub Releases 获取最新版本"
