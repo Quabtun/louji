@@ -473,8 +473,11 @@ internal fun enrichExtractedRecord(
 
     // 1) location 粘连房号自动拆分（AI 常把「某小区3栋1804」「某巷（12号一单元401房）」
     //    整段塞进 location；统一走 splitAddress 拆出房号并抹平括号）。
+    // 拆分时内嵌描述性备注（如「绿色铁门」）必须先留底，否则括号抹平后备注永远丢失。
+    var aiLocationRemarkHint: String? = null
     if (!record.location.isNullOrBlank()) {
         val parts = ClipboardOrderParser.splitAddress(record.location)
+        aiLocationRemarkHint = parts.remarkHint
         if (parts.location != null) {
             record = record.copy(
                 location = parts.location,
@@ -507,9 +510,10 @@ internal fun enrichExtractedRecord(
         phoneTail = record.phoneTail ?: local.phoneTail,
         gender = record.gender ?: local.gender?.takeIf { it != Gender.UNKNOWN },
         // AI 漏提 remark 但文本存在明确送餐提示时，由本地 remarkHint / 地址内嵌备注 / 送餐关键词补齐。
+        // 注意：此时 record.location 已被剥掉括号，必须用步骤 1 留底的 aiLocationRemarkHint。
         remark = record.remark
             ?: local.remarkHint
-            ?: ClipboardOrderParser.splitAddress(record.location).remarkHint
+            ?: aiLocationRemarkHint
             ?: DELIVERY_NOTE_HINT.find(rawPromptText)?.value?.take(30),
     )
 

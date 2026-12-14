@@ -323,5 +323,66 @@ class OcrLayoutAnalyzerTest {
         val core = layout.coreText
         assertFalse("地图 UI 噪点不得进入核心区：$core", core.contains("美团导航"))
         assertFalse("上楼提示不得进入核心区：$core", core.contains("是否可以上楼"))
+        // 送达点标注应是完整楼栋/楼层文本，不是孤立裸数字。
+        assertTrue(
+            "送达点标注应含楼栋单元信息：$prompt",
+            prompt.contains("[小地图送达点标注]") && prompt.contains("3号楼2单元5层"),
+        )
+    }
+
+    @Test
+    fun hashOnlyRowDoesNotShiftMerchantChevronDetection() {
+        // 索引错位回归：`#4` 被 HASH_ONLY 过滤后，商家箭头行的 hadChevron
+        // 不得偏移到下一行（否则顾客主地址会被误判成商家并从核心区剔除）。
+        val layout = OcrLayoutAnalyzer.analyze(
+            OcrResult(
+                rawText = "#4\n某品牌茶饮 v\n清风花园（3栋2单元502）\n尾号 1234",
+                boxes = listOf(
+                    box("#4", 60, 100),
+                    box("某品牌茶饮 v", 60, 240, height = 36),
+                    box("清风花园（3栋2单元502）", 60, 420, height = 56),
+                    box("尾号 1234", 60, 540),
+                ),
+                imageWidth = 1_000,
+                imageHeight = 2_000,
+            ),
+        )
+        val core = layout.coreText
+        assertTrue(
+            "顾客地址必须完整保留且不被误判商家：$core",
+            core.contains("清风花园（3栋2单元502）"),
+        )
+        assertFalse("顾客地址不得带商家标注：$core", core.contains("[疑似商家·非顾客地址] 清风花园"))
+        val prompt = layout.structuredPromptText
+        val brandLine = prompt.lines().firstOrNull { it.contains("某品牌茶饮") }
+        assertTrue(
+            "带箭头商家行应正确标注：$prompt",
+            brandLine != null && brandLine.contains("[疑似商家·非顾客地址]"),
+        )
+    }
+
+    @Test
+    fun deliveryPinNoteKeepsBuildingUnitNotBareDigit() {
+        // 小地图送达点标注回归：[小地图送达点标注] 必须包含楼栋/单元与「5层」，
+        // 而不是只输出裸数字 5（floorHint 仍为纯数字 5 向后兼容）。
+        val layout = OcrLayoutAnalyzer.analyze(
+            OcrResult(
+                rawText = "送\n3号楼2单元5层",
+                boxes = listOf(
+                    box("送", 300, 320),
+                    box("3号楼2单元5层", 260, 430),
+                ),
+                imageWidth = 1_000,
+                imageHeight = 2_000,
+            ),
+        )
+        assertEquals("楼层参考应为纯数字 5", "5", layout.miniMapFloorHint)
+        val noteIndex = layout.structuredPromptText.indexOf("[小地图送达点标注]")
+        assertTrue("应写入送达点标注段：${layout.structuredPromptText}", noteIndex >= 0)
+        val noteSection = layout.structuredPromptText.substring(noteIndex)
+        assertTrue(
+            "标注应含完整楼栋/楼层文本：$noteSection",
+            noteSection.contains("3号楼2单元5层") && noteSection.contains("5层"),
+        )
     }
 }

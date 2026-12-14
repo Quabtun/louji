@@ -320,20 +320,23 @@ class AddressGeocoder(context: Context) {
         // 步骤 5：系统 Geocoder 兜底（仅在 AMap 完全未命中时）。
         // 同样必须过工作城市/区县与 80km/小地图校验，绝不绕过区域限制。
         // 先补工作市/区前缀再查：无前缀查询常命中外省同名地点，随后被区县校验全部过滤。
+        // 地址自身已声明异地（如「广州市…」）时不再叠加本市/区前缀，避免必然失配。
+        val districtClean = configuredDistrict?.trim()?.takeIf { it.isNotEmpty() }
+        val cityCore = effectiveCity?.trim()?.removeSuffix("市").orEmpty()
         val adminPrefix = listOfNotNull(
             effectiveCity?.trim()?.takeIf { it.isNotBlank() },
-            configuredDistrict?.trim()?.takeIf { it.isNotBlank() },
+            districtClean,
         ).joinToString("")
         for (candidate in candidates) {
             val queries = LinkedHashSet<String>()
             if (!declaresForeign && adminPrefix.isNotEmpty() &&
-                !candidate.contains(effectiveCity.orEmpty().trim().removeSuffix("市")) &&
-                (configuredDistrict.isNullOrBlank() || !candidate.contains(configuredDistrict!!.trim()))
+                (cityCore.isEmpty() || !candidate.contains(cityCore)) &&
+                (districtClean == null || !candidate.contains(districtClean))
             ) {
                 queries += adminPrefix + candidate
             }
-            if (!configuredDistrict.isNullOrBlank() && !candidate.contains(configuredDistrict!!.trim())) {
-                queries += configuredDistrict!!.trim() + candidate
+            if (!declaresForeign && districtClean != null && !candidate.contains(districtClean)) {
+                queries += districtClean + candidate
             }
             queries += candidate
             for (query in queries) {

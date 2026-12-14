@@ -79,8 +79,11 @@ import com.quabtun.louji.ui.components.SemanticPill
 import com.quabtun.louji.ui.theme.LocalLouJiStatusColors
 import com.quabtun.louji.util.AddressGeocoder
 import com.quabtun.louji.util.LocationHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /**
@@ -156,7 +159,7 @@ fun LocationVerifyMapDialog(
         val seq = ++reverseSeq
         reverseJob = scope.launch {
             if (!immediate) delay(250L)
-            val result = runCatching {
+            val result = runCatchingNonCancellable {
                 addressGeocoder.reverseGeocodeDetailed(lat, lng)
             }.getOrNull()
             if (seq != reverseSeq) return@launch
@@ -194,10 +197,12 @@ fun LocationVerifyMapDialog(
             return
         }
         if (searching) return
-        // 第一步：掐断所有可能反抢相机的在途任务。
+        // 第一步：掐断所有可能反抢相机的在途任务；同时让旧逆地理回调彻底失效。
         initJob?.cancel()
         locateJob?.cancel()
         reverseJob?.cancel()
+        reverseSeq++
+        resolving = false
         focusManager.clearFocus()
         keyboard?.hide()
         searching = true
@@ -210,15 +215,17 @@ fun LocationVerifyMapDialog(
             emptyList()
         }
         searchJob = scope.launch {
-            val resolved = runCatching {
+            val resolved = runCatchingNonCancellable {
                 addressGeocoder.resolve(query, landmarksForQuery)
             }.getOrNull()
+            ensureActive()
             searching = false
             if (resolved == null) {
                 // 未命中只提示，绝不跳转去获取实时位置。
                 errorText = "未找到「$query」，可补全路名/小区名或直接拖动地图"
                 return@launch
             }
+            ensureActive()
             manualLocked = true
             errorText = null
             applyCoordinates(resolved.latitude, resolved.longitude)
@@ -235,23 +242,31 @@ fun LocationVerifyMapDialog(
         initJob?.cancel()
         locateJob?.cancel()
         reverseJob?.cancel()
+        reverseSeq++
+        resolving = false
         searchJob?.cancel()
         searching = true
         errorText = null
         searchJob = scope.launch {
             val query = locationText.trim().ifBlank { initialLocation.trim() }
             val byText = if (query.isNotBlank()) {
-                runCatching { addressGeocoder.resolve(query, referenceLandmarks) }.getOrNull()
+                runCatchingNonCancellable {
+                    addressGeocoder.resolve(query, referenceLandmarks)
+                }.getOrNull()
             } else {
                 null
             }
-            val resolved = byText
-                ?: runCatching { addressGeocoder.resolveByLandmarks(referenceLandmarks) }.getOrNull()
+            ensureActive()
+            val resolved = byText ?: runCatchingNonCancellable {
+                addressGeocoder.resolveByLandmarks(referenceLandmarks)
+            }.getOrNull()
+            ensureActive()
             searching = false
             if (resolved == null) {
                 errorText = "图片地图参照也未能定位，请直接拖动地图选点"
                 return@launch
             }
+            ensureActive()
             manualLocked = true
             applyCoordinates(resolved.latitude, resolved.longitude)
             scheduleReverse(resolved.latitude, resolved.longitude, immediate = false)
@@ -259,10 +274,10 @@ fun LocationVerifyMapDialog(
         }
     }
 
-    /** 三级兜底的最终回退：优先当前定位，其次最近缓存锚点，落到骑手当前片区让用户立刻可拖。 */
-    suspend fun centerToCurrentArea(aMap: AMap, zoom: Float) {
+    /** 最终回退：优先当前定位，其次最近缓存锚点，落到骑手当前片区让用户立刻可拖。 */
+    suspend fun centerToCurrentArea() {
         resolving = true
-        val coordinates = runCatching {
+        val coordinates = runCatchingNonCancellable {
             val current = LocationHelper.currentPlace(context.applicationContext)
             when (current) {
                 is LocationHelper.Result.Success -> current.latitude to current.longitude
@@ -271,6 +286,7 @@ fun LocationVerifyMapDialog(
             }
         }.getOrNull() ?: addressGeocoder.lastAnchor()
 
+        currentCoroutineContext().ensureActive()
         if (coordinates != null) {
             applyCoordinates(coordinates.first, coordinates.second, animate = false)
             scheduleReverse(coordinates.first, coordinates.second, immediate = true)
@@ -354,14 +370,16 @@ fun LocationVerifyMapDialog(
             when {
                 lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0 -> {
                     resolving = true
+                    ensureActive()
                     applyCoordinates(lat, lng, animate = false)
                     scheduleReverse(lat, lng, immediate = true)
                 }
                 initialLocation.isNotBlank() -> {
                     resolving = true
-                    val resolved = runCatching {
+                    val resolved = runCatchingNonCancellable {
                         addressGeocoder.resolve(initialLocation, referenceLandmarks)
                     }.getOrNull()
+                    ensureActive()
                     if (resolved != null) {
                         applyCoordinates(resolved.latitude, resolved.longitude, animate = false)
                         scheduleReverse(resolved.latitude, resolved.longitude, immediate = true)
@@ -369,9 +387,10 @@ fun LocationVerifyMapDialog(
                     }
                     // 主地址未命中 → 先按图片小地图地标居中（若截图带参照）。
                     if (referenceLandmarks.isNotEmpty()) {
-                        val byLandmarks = runCatching {
+                        val byLandmarks = runCatchingNonCancellable {
                             addressGeocoder.resolveByLandmarks(referenceLandmarks)
                         }.getOrNull()
+                        ensureActive()
                         if (byLandmarks != null) {
                             applyCoordinates(byLandmarks.latitude, byLandmarks.longitude, animate = false)
                             scheduleReverse(byLandmarks.latitude, byLandmarks.longitude, immediate = true)
@@ -380,8 +399,10 @@ fun LocationVerifyMapDialog(
                         }
                     }
                     // 再回退到已缓存锚点（瞬时同城居中，不请求实时 GPS）。
+                    ensureActive()
                     val cached = addressGeocoder.lastAnchor()
                     if (cached != null) {
+                        ensureActive()
                         applyCoordinates(cached.first, cached.second, animate = false)
                         scheduleReverse(cached.first, cached.second, immediate = true)
                         errorText = "已定位到当前片区，可拖动地图对准目标"
@@ -392,13 +413,15 @@ fun LocationVerifyMapDialog(
                 }
                 else -> {
                     // 空白新建且无地标：优先缓存锚点，仍没有才请求实时 GPS。
+                    ensureActive()
                     val cached = addressGeocoder.lastAnchor()
                     if (cached != null) {
                         resolving = true
+                        ensureActive()
                         applyCoordinates(cached.first, cached.second, animate = false)
                         scheduleReverse(cached.first, cached.second, immediate = true)
                     } else {
-                        centerToCurrentArea(aMap, zoom = 16f)
+                        centerToCurrentArea()
                     }
                 }
             }
@@ -823,3 +846,18 @@ private fun MiniMapButton(
         }
     }
 }
+
+
+/**
+ * 与 [runCatching] 的唯一区别：不吞 [CancellationException]。
+ * 地理编码挂起调用被取消时必须把取消向上抛，否则已取消的 initJob/searchJob
+ * 会继续执行同步兜底（如 lastAnchor + applyCoordinates）反抢相机、覆写 errorText。
+ */
+private inline fun <T> runCatchingNonCancellable(block: () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        Result.failure(error)
+    }

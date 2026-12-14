@@ -190,6 +190,19 @@ class AiJsonParserTest {
         assertEquals("4", enriched.floor)
     }
 
+    @Test
+    fun enrichKeepsNestedBracketNoteAsRemark() {
+        // 内嵌描述性括号备注（绿色铁门）拆分后必须保留为 remark，
+        // 不能因为 location 已被抹平括号而丢失（曾是回归缺陷）。
+        val enriched = enrichExtractedRecord(
+            AiExtractedRecord(location = "清风巷（12号（绿色铁门）401房）"),
+            rawPromptText = "",
+        )
+        assertEquals("清风巷 12号", enriched.location)
+        assertEquals("401", enriched.roomNo)
+        assertEquals("绿色铁门", enriched.remark)
+    }
+
     // ------------------------------------------------------------------
     // 新版门状态 / 开门情况解析与旧值兼容
     // ------------------------------------------------------------------

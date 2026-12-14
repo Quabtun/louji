@@ -870,9 +870,12 @@ class RecordEditViewModel(
 
                 // AI 失败/未配置：复用刚才那次 OCR 文本走本地解析，不再重跑 OCR。
                 // 先用空间布局分析裁出订单核心区并取小地图公开地标，纯文本也能精准取名。
+                // 楼层兜底必须在 isEmpty 判断与 recognizedFields 展示之前合并，
+                // 否则确认弹窗会漏掉「楼层」字段。
                 val layout = OcrLayoutAnalyzer.analyze(ocr)
-                val parsed = ClipboardOrderParser.parse(
-                    layout.coreText.ifBlank { ocr.rawText },
+                val parsed = withMiniMapFloor(
+                    parsed = ClipboardOrderParser.parse(layout.coreText.ifBlank { ocr.rawText }),
+                    floorHint = layout.miniMapFloorHint,
                 )
                 val aiReason = (aiOutcome as? AiAnalyzeOutcome.Failed)?.reason
                 if (parsed.isEmpty) {
@@ -899,18 +902,17 @@ class RecordEditViewModel(
                                 ?: "已识别 ${parsed.labels().size} 项，确认后填入",
                         )
                     }
-                    onParsed(withMiniMapFloor(parsed, layout.miniMapFloorHint))
+                    onParsed(parsed)
                     return@launch
                 }
-                val flooredParsed = withMiniMapFloor(parsed, layout.miniMapFloorHint)
-                applyParsedDraft(flooredParsed, overwrite = false)
+                applyParsedDraft(parsed, overwrite = false)
                 _ui.update {
                     it.copy(
                         recognizing = false,
-                        recognizedFields = flooredParsed.labels(),
+                        recognizedFields = parsed.labels(),
                         miniMapLandmarks = layout.miniMapLandmarks,
                         message = aiReason?.let { "AI 暂不可用（$it），已由本地规则识别填入" }
-                            ?: ("已识别并填入：" + flooredParsed.labels().joinToString("、")),
+                            ?: ("已识别并填入：" + parsed.labels().joinToString("、")),
                     )
                 }
                 return@launch

@@ -84,6 +84,15 @@ object ClipboardOrderParser {
     private val BARE_TRAILING_ROOM = Regex(
         """(?:^|[\s号单元栋幢座层楼梯])([A-Za-z]?\d{3,4})\s*$""",
     )
+
+    /** 折行合并：下一行是否以房号数字开头（`502）`、`201（绿色铁门）`）。 */
+    private val WRAPPED_STARTS_WITH_ROOM = Regex("""^\s*[A-Za-z]?\d{2,4}""")
+
+    /** 嵌套描述性内括号内容不得含楼栋/单元/门牌词（含则是地址而非备注）。 */
+    private val BRACKET_ADDRESS_TOKEN = Regex("""栋|单元|号|层|楼|\d{3,4}""")
+
+    /** 多空格收敛（顶层常量，避免循环内每次新建）。 */
+    private val MULTI_SPACE = Regex("""\s+""")
     private val orderLabel = Regex(
         """(?:订单号|订单编号|单号|流水号|取货码|取餐码|取餐号)\s*[:：#]?\s*([A-Za-z0-9][A-Za-z0-9-]{1,31})""",
         RegexOption.IGNORE_CASE,
@@ -207,7 +216,7 @@ object ClipboardOrderParser {
                     break
                 }
                 val hasClose = next.contains('）') || next.contains(')')
-                val startsWithRoom = Regex("""^\s*[A-Za-z]?\d{2,4}""").containsMatchIn(next)
+                val startsWithRoom = WRAPPED_STARTS_WITH_ROOM.containsMatchIn(next)
                 if (!hasClose && !startsWithRoom) break
                 current = "$current $next"
                 index++
@@ -432,7 +441,7 @@ object ClipboardOrderParser {
                 val nested = findOuterBracket(inner) ?: break
                 val note = inner.substring(nested.first + 1, nested.second).trim()
                 val isNote = note.length in 2..16 &&
-                    !Regex("""栋|单元|号|层|楼|\d{3,4}""").containsMatchIn(note)
+                    !BRACKET_ADDRESS_TOKEN.containsMatchIn(note)
                 if (!isNote) break
                 if (bracketNote == null) bracketNote = note
                 inner = (inner.removeRange(nested.first, nested.second + 1)).trim()
@@ -468,7 +477,7 @@ object ClipboardOrderParser {
             rest = listOf(mergedLocation, after)
                 .filter { it.isNotBlank() }
                 .joinToString(" ")
-                .replace(Regex("""\s+"""), " ")
+                .replace(MULTI_SPACE, " ")
                 .trim()
         }
 
@@ -520,14 +529,14 @@ object ClipboardOrderParser {
         if (floor != null) {
             rest = basementFloor.replace(rest, " ")
             rest = Regex("""(?<![\dA-Za-z])\d{1,3}\s*(?:楼|层|F|f)(?!\s*号)""").replace(rest, " ")
-            rest = rest.replace(Regex("""\s+"""), " ").trim().trim('，', ',', '。', '；', ';')
+            rest = rest.replace(MULTI_SPACE, " ").trim().trim('，', ',', '。', '；', ';')
         }
 
         // 5) derive the floor from the leading digit of the room number (1804 → 1, 501 → 5)
         if (floor == null) floor = deriveFloorFromRoom(room)
 
         val location = rest
-            .replace(Regex("""\s+"""), " ")
+            .replace(MULTI_SPACE, " ")
             .trim()
             .trim('，', ',', '。', '；', ';', '（', '）', '(', ')')
             .takeIf { it.length in 1..60 }
