@@ -295,11 +295,19 @@ private fun LouJiRoot(
             }
             // 先按空间布局剔除骑手页头部/导航等噪声，再解析订单正文；地标随之透传。
             val layout = ocr?.let { OcrLayoutAnalyzer.analyze(it) }
-            val fromImage = layout?.coreText
+            val fromImageRaw = layout?.coreText
                 ?.ifBlank { ocr.rawText }
                 ?.takeIf { it.isNotBlank() }
                 ?.let { ClipboardOrderParser.parse(it) }
                 ?: ParsedOrder()
+            // 订单卡漏楼层时用小地图「送」图标标注兜底。
+            val fromImage = if (fromImageRaw.floor.isNullOrBlank() &&
+                !layout?.miniMapFloorHint.isNullOrBlank()
+            ) {
+                fromImageRaw.copy(floor = layout?.miniMapFloorHint)
+            } else {
+                fromImageRaw
+            }
             val parsed = if (!fromText.isEmpty) fromText.fillMissingFrom(fromImage) else fromImage
             return PreparedShare(
                 parsed = parsed,

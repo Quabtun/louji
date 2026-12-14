@@ -899,17 +899,18 @@ class RecordEditViewModel(
                                 ?: "已识别 ${parsed.labels().size} 项，确认后填入",
                         )
                     }
-                    onParsed(parsed)
+                    onParsed(withMiniMapFloor(parsed, layout.miniMapFloorHint))
                     return@launch
                 }
-                applyParsedDraft(parsed, overwrite = false)
+                val flooredParsed = withMiniMapFloor(parsed, layout.miniMapFloorHint)
+                applyParsedDraft(flooredParsed, overwrite = false)
                 _ui.update {
                     it.copy(
                         recognizing = false,
-                        recognizedFields = parsed.labels(),
+                        recognizedFields = flooredParsed.labels(),
                         miniMapLandmarks = layout.miniMapLandmarks,
                         message = aiReason?.let { "AI 暂不可用（$it），已由本地规则识别填入" }
-                            ?: ("已识别并填入：" + parsed.labels().joinToString("、")),
+                            ?: ("已识别并填入：" + flooredParsed.labels().joinToString("、")),
                     )
                 }
                 return@launch
@@ -1353,6 +1354,17 @@ private fun RecordDraft.mergedWith(
  * 「免爬」时门状态整体隐藏，必须先清空门状态与开门情况再入库，
  * 杜绝任何隐式路径（分类默认 / 语音 / AI 合并 / 保存）把隐藏脏数据写进数据库。
  */
+/** 订单卡漏楼层时，用小地图「送」图标下方标注兜底补齐（不改动已有楼层）。 */
+private fun withMiniMapFloor(
+    parsed: com.quabtun.louji.util.ParsedOrder,
+    floorHint: String?,
+): com.quabtun.louji.util.ParsedOrder =
+    if (parsed.floor.isNullOrBlank() && !floorHint.isNullOrBlank()) {
+        parsed.copy(floor = floorHint)
+    } else {
+        parsed
+    }
+
 private fun RecordDraft.normalizeDoorForNoStairs(): RecordDraft =
     if (noStairs == TriState.YES &&
         (doorIntact != DoorStatus.UNKNOWN || canOpenFromAbove != DoorOpenOption.UNKNOWN)

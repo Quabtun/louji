@@ -218,4 +218,110 @@ class OcrLayoutAnalyzerTest {
         val headlineLine = prompt.lines().first { it.contains("清风巷") }
         assertTrue("大字主地址应带标注", headlineLine.contains("[大字主地址]"))
     }
+
+    @Test
+    fun doneOrderDualAddressCardMergesWrapAndDropsShop() {
+        // 已完成订单双地址卡：商家 + 商铺地址在上方，顾客折行嵌套括号地址在下，评价卡在底。
+        val layout = OcrLayoutAnalyzer.analyze(
+            OcrResult(
+                rawText = "订单已送达\n某甜品（糖水.小吃）\n某市某区某路1188号商铺\n1.7 km\n" +
+                    "南山社区（广场街30号二单元\n601）\n对该商家满意吗？",
+                boxes = listOf(
+                    box("订单已送达", 60, 100),
+                    box("某甜品（糖水.小吃）", 60, 200),
+                    box("某市某区某路1188号商铺", 60, 300),
+                    box("1.7", 10, 420, height = 40, right = 50),
+                    box("km", 40, 420, height = 40, right = 70),
+                    box("南山社区（广场街30号二单元", 60, 420),
+                    box("601）", 60, 500),
+                    box("对该商家满意吗？", 60, 620),
+                ),
+                imageWidth = 1_000,
+                imageHeight = 2_000,
+            ),
+        )
+        val core = layout.coreText
+        assertTrue(
+            "折行括号应合并为一行：$core",
+            core.contains("南山社区（广场街30号二单元 601）"),
+        )
+        assertFalse("商铺地址不得进入核心区：$core", core.contains("1188号商铺"))
+        assertFalse("评价卡不得进入核心区：$core", core.contains("对该商家满意吗"))
+        val prompt = layout.structuredPromptText
+        val shopLine = prompt.lines().firstOrNull { it.contains("1188号商铺") }
+        assertTrue(
+            "商铺地址应标注商家供大模型避开：$prompt",
+            shopLine != null && shopLine.contains("[疑似商家·非顾客地址]"),
+        )
+    }
+
+    @Test
+    fun chevronBrandWithoutFoodSuffixIsStillMerchant() {
+        // 无餐饮后缀的品牌店（行尾箭头 + 下方更大的顾客地址行）也要标商家。
+        val layout = OcrLayoutAnalyzer.analyze(
+            OcrResult(
+                rawText = "订单已完成\n某饮品 v\n清风雅居3栋2单元502",
+                boxes = listOf(
+                    box("订单已完成", 60, 100),
+                    box("某饮品 v", 60, 240, height = 36),
+                    box("清风雅居3栋2单元502", 60, 420, height = 60),
+                ),
+                imageWidth = 1_000,
+                imageHeight = 2_000,
+            ),
+        )
+        val prompt = layout.structuredPromptText
+        val brandLine = prompt.lines().first { it.contains("某饮品") }
+        assertTrue(
+            "无后缀品牌店应标商家：$prompt",
+            brandLine.contains("[疑似商家·非顾客地址]"),
+        )
+        assertFalse(
+            "品牌店不得进入核心区（下方已有顾客地址）：${layout.coreText}",
+            layout.coreText.contains("某饮品"),
+        )
+    }
+
+    @Test
+    fun deliveryPinFloorHintAndLandmarkOrdering() {
+        // 「送」图标下方 3号楼2单元5层 → floorHint=5；地标按距送图标由近到远排序；
+        // 地图 UI 噪点与隐私门牌不进入地标/核心区。
+        val layout = OcrLayoutAnalyzer.analyze(
+            OcrResult(
+                rawText = "某路\n取送路线示意，仅供参考\n送\n3号楼2单元5层\n某小学\n美团导航\n" +
+                    "添加标记\n顾客所在楼是否可以上楼?\n某路101房",
+                boxes = listOf(
+                    box("某路", 700, 200),
+                    box("取送路线示意，仅供参考", 60, 260),
+                    box("送", 300, 320),
+                    box("3号楼2单元5层", 260, 430),
+                    box("某小学", 760, 380),
+                    box("美团导航", 60, 520),
+                    box("添加标记", 300, 560),
+                    box("顾客所在楼是否可以上楼?", 60, 620),
+                    box("某路101房", 900, 240),
+                ),
+                imageWidth = 1_000,
+                imageHeight = 2_000,
+            ),
+        )
+        assertEquals("楼层参考应取送图标下方标注的层数", "5", layout.miniMapFloorHint)
+        val landmarks = layout.miniMapLandmarks
+        assertTrue("应含送图标紧邻地标 某路：$landmarks", landmarks.contains("某路"))
+        assertTrue("应含某小学：$landmarks", landmarks.contains("某小学"))
+        assertEquals(
+            "送图标紧邻地标应排最前",
+            "某路",
+            landmarks.firstOrNull(),
+        )
+        assertFalse(
+            "带门牌的地图边角文字不得进入地标：$landmarks",
+            landmarks.any { it.contains("101房") },
+        )
+        val prompt = layout.structuredPromptText
+        assertTrue("送达点标注应写入结构化文本：$prompt", prompt.contains("[小地图送达点标注]"))
+        val core = layout.coreText
+        assertFalse("地图 UI 噪点不得进入核心区：$core", core.contains("美团导航"))
+        assertFalse("上楼提示不得进入核心区：$core", core.contains("是否可以上楼"))
+    }
 }

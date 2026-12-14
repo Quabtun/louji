@@ -433,4 +433,99 @@ class ClipboardOrderParserTest {
         assertEquals("702", parsed.roomNo)
         assertEquals("7", parsed.floor)
     }
+
+    @Test
+    fun wrappedBracketKeepsFullerInnerPrefixAndRoom() {
+        // 折行括号：外前缀与括号内重复时采用更完整的括号内写法，房号从括号末尾提取。
+        val a = ClipboardOrderParser.parse(
+            """
+            清风雅居（清风雅居3栋2单元
+            502）
+            林***** 尾号0779
+            """.trimIndent(),
+        )
+        assertEquals("清风雅居3栋2单元", a.location)
+        assertEquals("502", a.roomNo)
+        assertEquals("5", a.floor)
+        assertEquals("0779", a.phoneTail)
+    }
+
+    @Test
+    fun wrappedBracketKeepsOuterBuildingWhenInnerIsCoreName() {
+        // 括号内只剩核心名（松林东村3号）而外前缀更细（松林东村-3号楼）时，保留外前缀。
+        val b = ClipboardOrderParser.parse(
+            """
+            松林东村-3号楼（松林东村3号
+            602）
+            陈**** 尾号1506
+            """.trimIndent(),
+        )
+        assertEquals("松林东村-3号楼", b.location)
+        assertEquals("602", b.roomNo)
+        assertEquals("6", b.floor)
+        assertEquals("1506", b.phoneTail)
+    }
+
+    @Test
+    fun wrappedBracketJoinsCommunityAndStreetSegments() {
+        // 两段不同地名：外前缀与括号内剩余拼接成完整地址。
+        val c = ClipboardOrderParser.parse(
+            """
+            南山社区（广场街30号二单元
+            601）
+            周****** 尾号1341
+            """.trimIndent(),
+        )
+        assertEquals("南山社区 广场街30号二单元", c.location)
+        assertEquals("601", c.roomNo)
+        assertEquals("6", c.floor)
+        assertEquals("1341", c.phoneTail)
+    }
+
+    @Test
+    fun bracketWithOnlyFloorHasNoRoom() {
+        // 括号内只有楼层没有房号：floor 取到，roomNo 保持 null，单元词留在地址里。
+        val d = ClipboardOrderParser.parse(
+            """
+            松林西村-18栋（2单元5楼）
+            吴**** 尾号4237
+            """.trimIndent(),
+        )
+        assertEquals("松林西村-18栋 2单元", d.location)
+        assertNull(d.roomNo)
+        assertEquals("5", d.floor)
+        assertEquals("4237", d.phoneTail)
+    }
+
+    @Test
+    fun nestedBracketNoteBecomesRemarkAndKeepsRoom() {
+        // 嵌套描述性括号（绿色铁门）转为备注；房号取内层残留，楼层由房号首位推导。
+        val e = ClipboardOrderParser.parse(
+            """
+            新安东街24号（新安东街24号1单元
+            201（绿色铁门））
+            赵**** 尾号6316
+            """.trimIndent(),
+        )
+        assertEquals("新安东街24号1单元", e.location)
+        assertEquals("201", e.roomNo)
+        assertEquals("2", e.floor)
+        assertEquals("绿色铁门", e.remarkHint)
+        assertEquals("6316", e.phoneTail)
+    }
+
+    @Test
+    fun singleLineShortDoorplateRoomIsExtracted() {
+        // 短门牌 + 裸房号：`清风巷（1号401）` → 地址保留 1号，房号 401。
+        val f = ClipboardOrderParser.parse(
+            """
+            清风巷（1号401）
+            林****** 尾号3789
+            """.trimIndent(),
+        )
+        assertEquals("清风巷 1号", f.location)
+        assertEquals("401", f.roomNo)
+        assertEquals("4", f.floor)
+        assertEquals("3789", f.phoneTail)
+    }
 }

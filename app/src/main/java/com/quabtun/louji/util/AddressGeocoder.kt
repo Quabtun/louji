@@ -15,6 +15,7 @@ import com.amap.api.services.help.Inputtips
 import com.amap.api.services.help.InputtipsQuery
 import com.quabtun.louji.BuildConfig
 import com.quabtun.louji.data.ai.LocalPrivacyRedactor
+import com.quabtun.louji.util.ClipboardOrderParser
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -138,8 +139,12 @@ class AddressGeocoder(context: Context) {
         rawLocation: String,
         referenceLandmarks: List<String> = emptyList(),
     ): ResolvedLocation? = withContext(Dispatchers.IO) {
-        // 步骤 1：隐私门禁 —— 清洗并拦截敏感词。
-        val clean = LocalPrivacyRedactor.sanitizeExternalDestinationName(rawLocation)
+        // 步骤 1：本地先剥掉可能混入的房号/楼层，再送隐私门禁 ——
+        // 否则用户输入框带「401房」时整次地址搜索会被门禁拦截返回 null（明明查的是公开地名）。
+        val publicAddress = runCatching {
+            ClipboardOrderParser.splitAddress(rawLocation).location
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: rawLocation
+        val clean = LocalPrivacyRedactor.sanitizeExternalDestinationName(publicAddress)
         if (clean == "目的地" || LocalPrivacyRedactor.shouldBlockExternalMapSearch(clean)) {
             return@withContext null
         }
@@ -314,21 +319,39 @@ class AddressGeocoder(context: Context) {
 
         // 步骤 5：系统 Geocoder 兜底（仅在 AMap 完全未命中时）。
         // 同样必须过工作城市/区县与 80km/小地图校验，绝不绕过区域限制。
+        // 先补工作市/区前缀再查：无前缀查询常命中外省同名地点，随后被区县校验全部过滤。
+        val adminPrefix = listOfNotNull(
+            effectiveCity?.trim()?.takeIf { it.isNotBlank() },
+            configuredDistrict?.trim()?.takeIf { it.isNotBlank() },
+        ).joinToString("")
         for (candidate in candidates) {
-            val resolved = androidGeocode(candidate, effectiveCity, configuredDistrict) ?: continue
-            if (!isWithinReasonableRange(resolved, candidate, effectiveCity, useGpsAnchor)) continue
-            if (miniMapAnchor != null &&
-                distanceMeters(
-                    miniMapAnchor.first,
-                    miniMapAnchor.second,
-                    resolved.latitude,
-                    resolved.longitude,
-                ) > MINI_MAP_ANCHOR_MAX_METERS
+            val queries = LinkedHashSet<String>()
+            if (!declaresForeign && adminPrefix.isNotEmpty() &&
+                !candidate.contains(effectiveCity.orEmpty().trim().removeSuffix("市")) &&
+                (configuredDistrict.isNullOrBlank() || !candidate.contains(configuredDistrict!!.trim()))
             ) {
-                if (weakFallback == null) weakFallback = resolved
-                continue
+                queries += adminPrefix + candidate
             }
-            return@withContext resolved
+            if (!configuredDistrict.isNullOrBlank() && !candidate.contains(configuredDistrict!!.trim())) {
+                queries += configuredDistrict!!.trim() + candidate
+            }
+            queries += candidate
+            for (query in queries) {
+                val resolved = androidGeocode(query, effectiveCity, configuredDistrict) ?: continue
+                if (!isWithinReasonableRange(resolved, query, effectiveCity, useGpsAnchor)) continue
+                if (miniMapAnchor != null &&
+                    distanceMeters(
+                        miniMapAnchor.first,
+                        miniMapAnchor.second,
+                        resolved.latitude,
+                        resolved.longitude,
+                    ) > MINI_MAP_ANCHOR_MAX_METERS
+                ) {
+                    if (weakFallback == null) weakFallback = resolved
+                    continue
+                }
+                return@withContext resolved
+            }
         }
         if (weakFallback != null) return@withContext weakFallback
         null
@@ -342,8 +365,9 @@ class AddressGeocoder(context: Context) {
         referenceLandmarks: List<String>,
         city: String,
         district: String?,
+        limit: Int = 2,
     ): Pair<Double, Double>? {
-        if (referenceLandmarks.isEmpty() || !BuildConfig.HAS_AMAP_KEY) return null
+        if (referenceLandmarks.isEmpty()) return null
         val points = mutableListOf<Pair<Double, Double>>()
         for (landmark in referenceLandmarks) {
             val clean = LocalPrivacyRedactor.sanitizeExternalDestinationName(landmark)
@@ -355,14 +379,46 @@ class AddressGeocoder(context: Context) {
             } else {
                 clean
             }
-            val found = amapGeocode(query, city, district)
-                ?: amapInputtips(query, city, cityLimit = city.isNotEmpty(), district = district)
+            // 高德受限（如 Key 搜索服务未授权）时回退系统 Geocoder，保证小地图交叉校验依然生效。
+            val found = if (BuildConfig.HAS_AMAP_KEY) {
+                amapGeocode(query, city, district)
+                    ?: amapInputtips(query, city, cityLimit = city.isNotEmpty(), district = district)
+            } else {
+                null
+            } ?: androidGeocode(
+                listOfNotNull(city.takeIf { it.isNotBlank() }, district).joinToString("") + clean,
+                city.takeIf { it.isNotBlank() },
+                district,
+            )
             if (found != null) points += found.latitude to found.longitude
-            if (points.size >= 2) break
+            if (points.size >= limit) break
         }
         if (points.isEmpty()) return null
         return points.map { it.first }.average() to points.map { it.second }.average()
     }
+
+    /**
+     * 仅按图片小地图公开参照地标定位片区中心
+     * （当主地址为未收录小巷/自建房时用于地图校验居中）。
+     */
+    suspend fun resolveByLandmarks(referenceLandmarks: List<String>): ResolvedLocation? =
+        withContext(Dispatchers.IO) {
+            if (referenceLandmarks.isEmpty()) return@withContext null
+            val city = currentCity()
+            val district = workDistrict
+            val anchor = resolveLandmarkAnchor(
+                referenceLandmarks = referenceLandmarks.take(3),
+                city = city,
+                district = district,
+                limit = 3,
+            ) ?: return@withContext null
+            ResolvedLocation(
+                latitude = anchor.first,
+                longitude = anchor.second,
+                matchedName = referenceLandmarks.firstOrNull()?.trim(),
+                city = city.takeIf { it.isNotBlank() },
+            )
+        }
 
     /**
      * 统一收口逆地理编码，优先给出简洁精准的小区/AOI 名，供拖动选点与长按选点直观展示。

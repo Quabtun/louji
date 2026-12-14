@@ -134,6 +134,8 @@ fun LocationVerifyMapDialog(
     var reverseJob by remember { mutableStateOf<Job?>(null) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
     var locateJob by remember { mutableStateOf<Job?>(null) }
+    /** 初始打开时的定位任务：搜索时必须取消，避免慢返回的初始化反抢相机。 */
+    var initJob by remember { mutableStateOf<Job?>(null) }
     var reverseSeq by remember { mutableStateOf(0L) }
     var dragDownX by remember { mutableStateOf(0f) }
     var dragDownY by remember { mutableStateOf(0f) }
@@ -169,6 +171,22 @@ fun LocationVerifyMapDialog(
         resolving = true
     }
 
+    /** 两个地址是否共享明显语境（同串或含公共 2 字片段），用于决定是否带旧图地标做交叉校验。 */
+    fun sharesContextWith(query: String, reference: String): Boolean {
+        if (query.isBlank() || reference.isBlank()) return false
+        if (query == reference) return true
+        for (i in 0 until query.length - 1) {
+            val bigram = query.substring(i, i + 2)
+            if (bigram.all { it in '\u4e00'..'\u9fa5' } && reference.contains(bigram)) return true
+        }
+        return false
+    }
+
+    /**
+     * 按名称搜索 —— 与实时 GPS 彻底解耦：
+     * 只按输入框文字查地址，绝不调用 LocationHelper.currentPlace() / centerToCurrentArea()，
+     * 并先取消初始化与定位协程，避免慢返回的旧回调反抢相机。
+     */
     fun searchByText() {
         val query = locationText.trim()
         if (query.isEmpty()) {
@@ -176,23 +194,68 @@ fun LocationVerifyMapDialog(
             return
         }
         if (searching) return
+        // 第一步：掐断所有可能反抢相机的在途任务。
+        initJob?.cancel()
+        locateJob?.cancel()
+        reverseJob?.cancel()
         focusManager.clearFocus()
         keyboard?.hide()
         searching = true
         errorText = null
         searchJob?.cancel()
+        // 只有当输入与初始地址相关时才带旧图地标，避免无关地名被旧地标拉偏。
+        val landmarksForQuery = if (sharesContextWith(query, initialLocation)) {
+            referenceLandmarks
+        } else {
+            emptyList()
+        }
         searchJob = scope.launch {
             val resolved = runCatching {
-                addressGeocoder.resolve(query, referenceLandmarks)
+                addressGeocoder.resolve(query, landmarksForQuery)
             }.getOrNull()
             searching = false
             if (resolved == null) {
-                errorText = "未找到「$query」，可尝试补全区名或直接拖动地图"
+                // 未命中只提示，绝不跳转去获取实时位置。
+                errorText = "未找到「$query」，可补全路名/小区名或直接拖动地图"
+                return@launch
+            }
+            manualLocked = true
+            errorText = null
+            applyCoordinates(resolved.latitude, resolved.longitude)
+            scheduleReverse(resolved.latitude, resolved.longitude, immediate = false)
+        }
+    }
+
+    /**
+     * 按图片地图参照一键校验：优先用当前文字 + 地标联合定位，
+     * 文字未收录时退化为「仅按地标居中」，让文字定位与图片地图位置可直观互校。
+     */
+    fun calibrateByLandmarks() {
+        if (referenceLandmarks.isEmpty()) return
+        initJob?.cancel()
+        locateJob?.cancel()
+        reverseJob?.cancel()
+        searchJob?.cancel()
+        searching = true
+        errorText = null
+        searchJob = scope.launch {
+            val query = locationText.trim().ifBlank { initialLocation.trim() }
+            val byText = if (query.isNotBlank()) {
+                runCatching { addressGeocoder.resolve(query, referenceLandmarks) }.getOrNull()
+            } else {
+                null
+            }
+            val resolved = byText
+                ?: runCatching { addressGeocoder.resolveByLandmarks(referenceLandmarks) }.getOrNull()
+            searching = false
+            if (resolved == null) {
+                errorText = "图片地图参照也未能定位，请直接拖动地图选点"
                 return@launch
             }
             manualLocked = true
             applyCoordinates(resolved.latitude, resolved.longitude)
             scheduleReverse(resolved.latitude, resolved.longitude, immediate = false)
+            errorText = if (byText == null) "已按图片地图周边参照居中，可微调位置" else null
         }
     }
 
@@ -286,26 +349,59 @@ fun LocationVerifyMapDialog(
         })
         val lat = initialLatitude
         val lng = initialLongitude
-        when {
-            lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0 -> {
-                resolving = true
-                applyCoordinates(lat, lng, animate = false)
-                scheduleReverse(lat, lng, immediate = true)
-            }
-            initialLocation.isNotBlank() -> {
-                resolving = true
-                val resolved = runCatching {
-                    addressGeocoder.resolve(initialLocation, referenceLandmarks)
-                }.getOrNull()
-                if (resolved != null) {
-                    applyCoordinates(resolved.latitude, resolved.longitude, animate = false)
-                    scheduleReverse(resolved.latitude, resolved.longitude, immediate = true)
-                } else {
-                    // 地址解析未命中 → 回退到骑手当前片区，让用户立刻可拖。
-                    centerToCurrentArea(aMap, zoom = 16f)
+        initJob?.cancel()
+        initJob = scope.launch {
+            when {
+                lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0 -> {
+                    resolving = true
+                    applyCoordinates(lat, lng, animate = false)
+                    scheduleReverse(lat, lng, immediate = true)
+                }
+                initialLocation.isNotBlank() -> {
+                    resolving = true
+                    val resolved = runCatching {
+                        addressGeocoder.resolve(initialLocation, referenceLandmarks)
+                    }.getOrNull()
+                    if (resolved != null) {
+                        applyCoordinates(resolved.latitude, resolved.longitude, animate = false)
+                        scheduleReverse(resolved.latitude, resolved.longitude, immediate = true)
+                        return@launch
+                    }
+                    // 主地址未命中 → 先按图片小地图地标居中（若截图带参照）。
+                    if (referenceLandmarks.isNotEmpty()) {
+                        val byLandmarks = runCatching {
+                            addressGeocoder.resolveByLandmarks(referenceLandmarks)
+                        }.getOrNull()
+                        if (byLandmarks != null) {
+                            applyCoordinates(byLandmarks.latitude, byLandmarks.longitude, animate = false)
+                            scheduleReverse(byLandmarks.latitude, byLandmarks.longitude, immediate = true)
+                            errorText = "已按图片地图周边参照居中，可微调位置"
+                            return@launch
+                        }
+                    }
+                    // 再回退到已缓存锚点（瞬时同城居中，不请求实时 GPS）。
+                    val cached = addressGeocoder.lastAnchor()
+                    if (cached != null) {
+                        applyCoordinates(cached.first, cached.second, animate = false)
+                        scheduleReverse(cached.first, cached.second, immediate = true)
+                        errorText = "已定位到当前片区，可拖动地图对准目标"
+                        return@launch
+                    }
+                    resolving = false
+                    errorText = "未能定位「${initialLocation.take(30)}」，请拖动地图选点"
+                }
+                else -> {
+                    // 空白新建且无地标：优先缓存锚点，仍没有才请求实时 GPS。
+                    val cached = addressGeocoder.lastAnchor()
+                    if (cached != null) {
+                        resolving = true
+                        applyCoordinates(cached.first, cached.second, animate = false)
+                        scheduleReverse(cached.first, cached.second, immediate = true)
+                    } else {
+                        centerToCurrentArea(aMap, zoom = 16f)
+                    }
                 }
             }
-            else -> centerToCurrentArea(aMap, zoom = 16f)
         }
     }
 
@@ -334,6 +430,7 @@ fun LocationVerifyMapDialog(
             reverseJob?.cancel()
             searchJob?.cancel()
             locateJob?.cancel()
+            initJob?.cancel()
         }
     }
 
@@ -570,6 +667,29 @@ fun LocationVerifyMapDialog(
                                     },
                                 )
                             }
+                        }
+                    }
+                    // 图片地图参照条 + 一键按图校位（让文字定位与截图地标可直观互校）。
+                    if (referenceLandmarks.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "图片地图参照：" + referenceLandmarks.take(3).joinToString(" · "),
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            TextButton(
+                                onClick = { calibrateByLandmarks() },
+                                enabled = !searching,
+                                modifier = Modifier.testTag("verify_calibrate_by_landmarks"),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                            ) { Text("按图校位", style = MaterialTheme.typography.labelSmall) }
                         }
                     }
                     Row(

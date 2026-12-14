@@ -323,10 +323,18 @@ class RecordListViewModel(
                     .getOrElse { com.quabtun.louji.data.OcrResult(errorReason = "无法读取图片文件") }
                 // 先按空间布局剔除骑手页头部/导航等噪声，再解析订单正文。
                 val layout = OcrLayoutAnalyzer.analyze(ocr)
-                val parsed: ParsedOrder = if (ocr.rawText.isBlank()) {
+                val parsedBase: ParsedOrder = if (ocr.rawText.isBlank()) {
                     ParsedOrder()
                 } else {
                     ClipboardOrderParser.parse(layout.coreText.ifBlank { ocr.rawText })
+                }
+                // 订单卡漏楼层时用小地图「送」图标标注兜底。
+                val parsed = if (parsedBase.floor.isNullOrBlank() &&
+                    !layout.miniMapFloorHint.isNullOrBlank()
+                ) {
+                    parsedBase.copy(floor = layout.miniMapFloorHint)
+                } else {
+                    parsedBase
                 }
                 if (parsed.isEmpty) {
                     _quickEvent.value = QuickSaveEvent.Fallback(

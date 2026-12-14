@@ -2,6 +2,7 @@ package com.quabtun.louji.util
 
 import com.quabtun.louji.data.OcrLineBox
 import com.quabtun.louji.data.OcrResult
+import com.quabtun.louji.data.ai.LocalPrivacyRedactor
 
 /**
  * 本地 ML Kit 空间坐标布局分析（纯 Kotlin，零 Android 依赖）。
@@ -20,6 +21,8 @@ data class StructuredOrderLayout(
     val miniMapLandmarks: List<String>,
     /** 纯净核心区文本（供本地正则解析）。 */
     val coreText: String,
+    /** 小地图「送」图标下方标注提取的楼层参考（如 `5`、`6`、`4`），仅在订单卡漏楼层时兜底校验。 */
+    val miniMapFloorHint: String? = null,
 )
 
 object OcrLayoutAnalyzer {
@@ -28,10 +31,11 @@ object OcrLayoutAnalyzer {
     private const val MIN_MAP_TOP_RATIO = 0.06
     private const val DEFAULT_ORDER_TOP_RATIO = 0.35
 
-    /** 位于地址**上方**的纯头部行（倒计时 / 预计送达 / 订单号 / 平台横幅）。 */
+    /** 位于地址**上方**的纯头部行（倒计时 / 预计送达 / 订单号 / 平台横幅 / 已完成状态）。 */
     private val HEADER_BANNER_ANCHOR = Regex(
         "剩余\\s*\\d+\\s*分钟|预计.*送达|\\d{1,2}:\\d{2}\\s*前送达" +
-            "|(?:^|\\s)#\\d{1,4}(?:\\s|$)|建议优先面对面交付|携手打造更省心",
+            "|(?:^|\\s)#\\d{1,4}(?:\\s|$)|建议优先面对面交付|携手打造更省心" +
+            "|订单已送达|订单已完成|订单已取消",
     )
 
     /** 与地址**同行**的显式地址标签（命中时取该行 top，把地址本身纳入核心区）。 */
@@ -42,12 +46,14 @@ object OcrLayoutAnalyzer {
 
     private val BOTTOM_ANCHOR = Regex(
         "^(?:货品|商品|商品清单|实付|小计|优惠|打包费|配送费" +
-            "|未联系|遇到问题|拍照送达|我已送达|确认送达|已送达)",
+            "|未联系|遇到问题|拍照送达|我已送达|确认送达|已送达" +
+            "|对该商家满意吗|对该顾客满意吗|已对商家匿名|已对顾客匿名)",
     )
 
     /** 公开地理参照词（小地图地标只保留这些特征词的行）。 */
     private val GEO_HINT = Regex(
-        "路|街|道|巷|弄|小学|中学|学校|医院|广场|公园|中心|大厦|小区|花园|园|村|站|市场",
+        "路|街|道|巷|弄|小学|中学|学校|医院|广场|公园|中心|大厦|小区|花园|园|村|站|市场" +
+            "|社区|居|住宅楼|门诊|急诊|服务中心|餐饮|水产",
     )
 
     /** 纯地图碎片 / 状态栏 / 距离 / 单字图标，不能作为小地图地标。 */
@@ -68,6 +74,29 @@ object OcrLayoutAnalyzer {
     /** 多空格收敛（顶层常量，避免循环内每次新建）。 */
     private val MULTI_SPACE = Regex("""\s{2,}""")
 
+    /** 小地图「送」图标文字。 */
+    private const val DELIVERY_PIN_TEXT = "送"
+
+    /** 地图取送路线示意等 UI 文字（不是地标）。 */
+    private val MAP_ROUTE_HINT = Regex("取送路线示意.*|非导航规划.*|请遵守交规.*")
+
+    /** 「送」图标下方楼层/单元标注（`3号楼2单元5层`、`2单元6层`、`4层`）里的楼层数字。 */
+    private val FLOOR_HINT_PATTERN = Regex(
+        """(\d{1,3})\s*(?:层|楼)(?:\s|$|[）)])""",
+    )
+
+    /** 折行合并判断：下一行是否以房号数字开头。 */
+    private val STARTS_WITH_ROOM = Regex("""^\s*[A-Za-z]?\d{2,4}""")
+
+    /** 行尾下拉箭头（用于识别无餐饮后缀的品牌店，如 `某饮品 v`）。 */
+    private val TRAILING_CHEVRON = Regex("""\s*[vV∨▼▽>＞»]+$""")
+
+    /** 商铺街道地址行（如 `…号商铺`）。 */
+    private val SHOP_ADDRESS_LINE = Regex("""号\s*(?:商铺|门面|门店|档口|铺面)""")
+
+    /** 明确户室/单元（含这些就不是商铺地址）。 */
+    private val EXPLICIT_ROOM_LINE = Regex("""\d{3,4}\s*(?:室|房|号房)|单元""")
+
     fun analyze(ocr: OcrResult): StructuredOrderLayout {
         val fallback = OrderScreenshotCleaner.clean(ocr.rawText)
         val boxes = ocr.boxes
@@ -83,11 +112,21 @@ object OcrLayoutAnalyzer {
         val imageWidth = ocr.imageWidth
         val orderTop = resolveOrderTop(boxes, imageHeight)
 
-        // 1) 上半屏小地图：公开地理参照
+        // 1) 上半屏小地图：公开地理参照（先剔除地图 UI 噪点）
         val miniMapBoxes = boxes.filter { box ->
-            box.top > imageHeight * MIN_MAP_TOP_RATIO && box.bottom <= orderTop
+            box.top > imageHeight * MIN_MAP_TOP_RATIO && box.bottom <= orderTop &&
+                !OrderScreenshotCleaner.isUiNoiseLine(box.text.trim()) &&
+                !MAP_ROUTE_HINT.matches(box.text.trim())
         }
-        val landmarks = extractLandmarks(miniMapBoxes)
+        // 「送」图标：其下方标注含楼层参考，且地标按距它由近到远排序。
+        val deliveryPin = miniMapBoxes.firstOrNull { it.text.trim() == DELIVERY_PIN_TEXT }
+        var deliveryNote: String? = null
+        val floorHint = deliveryPin?.let { pin ->
+            findLandmarkFloorHint(miniMapBoxes, pin, imageWidth)?.also { hint ->
+                deliveryNote = hint
+            }
+        }
+        val landmarks = extractLandmarks(miniMapBoxes, deliveryPin)
 
         // 2) 中部订单核心区
         val orderBottom = resolveOrderBottom(boxes, orderTop, imageHeight)
@@ -108,11 +147,14 @@ object OcrLayoutAnalyzer {
                 !OrderScreenshotCleaner.isUiNoiseLine(text) &&
                 !OrderScreenshotCleaner.isMapOverlayLine(text)
         }
-        val medianHeight = medianOf(usableRows.flatten().map { it.height })
+        // 折行括号合并：把被换行拆开的「A（B」「502）」合回一个逻辑行。
+        val mergedRows = mergeWrappedBracketRows(usableRows)
+        val medianHeight = medianOf(mergedRows.flatten().map { it.height })
 
         val taggedLines = mutableListOf<String>()
         val coreLines = mutableListOf<String>()
-        usableRows.forEach { row ->
+        val processed = mutableListOf<Pair<String, Int>>() // text to maxHeight
+        mergedRows.forEach { row ->
             val rawText = row.sortedBy { it.left }
                 .map { it.text.trim() }
                 .filter { it.isNotEmpty() }
@@ -123,10 +165,39 @@ object OcrLayoutAnalyzer {
             // 每行组装后统一走 cleanLine 再入核心区与标注区，二次去噪残留距离/箭头/UI 后缀。
             val text = OrderScreenshotCleaner.cleanLine(rawText)
             if (text.isEmpty() || HASH_ONLY.matches(text)) return@forEach
+            processed += text to (row.maxOfOrNull { it.height } ?: 0)
+        }
+
+        // 先判定所有商家行，再决定哪些进 coreLines（防止本地规则误选商铺地址）。
+        val merchantFlags = processed.mapIndexed { index, (text, height) ->
+            val hadChevron = TRAILING_CHEVRON.containsMatchIn(
+                mergedRows.getOrNull(index)?.joinToString(" ") { it.text }.orEmpty(),
+            )
+            val suffixMerchant = OrderScreenshotCleaner.isLikelyMerchantLine(text)
+            val chevronMerchant = hadChevron && height < medianHeight * 1.25 &&
+                processed.drop(index + 1).any { (next, nextHeight) ->
+                    !PHONE_TAIL_ANCHOR.containsMatchIn(next) && nextHeight >= height
+                }
+            val shopLine = SHOP_ADDRESS_LINE.containsMatchIn(text) &&
+                !EXPLICIT_ROOM_LINE.containsMatchIn(text)
+            suffixMerchant || chevronMerchant || shopLine
+        }
+        // 顾客地址行（非尾号、含中文）最后出现的位置：其之前的商家行从核心区剔除。
+        val lastCustomerAddressIndex = processed.indexOfLast { (text, height) ->
+            !PHONE_TAIL_ANCHOR.containsMatchIn(text) &&
+                text.any { it in '\u4e00'..'\u9fa5' } &&
+                (height >= medianHeight * 1.25 || text.length >= 4)
+        }
+
+        processed.forEachIndexed { index, (text, maxHeight) ->
+            val isMerchant = merchantFlags[index]
+            // 商家行（品牌店/商铺地址）且其下方存在顾客地址时：只进 taggedLines 供大模型避开，
+            // 不进 coreLines，防止本地规则误选商铺地址当顾客地址。
+            if (isMerchant && index < lastCustomerAddressIndex) {
+                taggedLines += "[疑似商家·非顾客地址] " + text
+                return@forEachIndexed
+            }
             coreLines += text
-            val maxHeight = row.maxOfOrNull { it.height } ?: 0
-            // 商家判定统一复用清洁器（含户室保护 + 尾箭头/分店后缀剥离）。
-            val isMerchant = OrderScreenshotCleaner.isLikelyMerchantLine(text)
             val isLargeHeadline = !isMerchant &&
                 !PHONE_TAIL_ANCHOR.containsMatchIn(text) &&
                 text.any { it in '\u4e00'..'\u9fa5' } &&
@@ -145,6 +216,7 @@ object OcrLayoutAnalyzer {
                 landmarks.forEach { append("- ").append(it).append('\n') }
                 append('\n')
             }
+            deliveryNote?.let { append("[小地图送达点标注]\n").append(it).append("\n\n") }
             append("[订单核心卡片]\n")
             append(taggedLines.joinToString("\n"))
         }.trim()
@@ -153,6 +225,7 @@ object OcrLayoutAnalyzer {
             structuredPromptText = structured,
             miniMapLandmarks = landmarks,
             coreText = coreLines.joinToString("\n").ifBlank { fallback.coreText },
+            miniMapFloorHint = floorHint,
         )
     }
 
@@ -241,9 +314,12 @@ object OcrLayoutAnalyzer {
         imageWidth > 0 && box.left > imageWidth * 0.72f &&
             RIGHT_UI_BUTTON.matches(box.text.trim())
 
-    private fun extractLandmarks(boxes: List<OcrLineBox>): List<String> {
-        val result = linkedSetOf<String>()
-        boxes.sortedWith(compareBy({ it.centerY }, { it.left })).forEach { box ->
+    private fun extractLandmarks(
+        boxes: List<OcrLineBox>,
+        deliveryPin: OcrLineBox? = null,
+    ): List<String> {
+        val candidates = mutableListOf<OcrLineBox>()
+        boxes.forEach { box ->
             val text = box.text
                 .trim()
                 .trimStart('|', '｜', ' ')
@@ -251,9 +327,85 @@ object OcrLayoutAnalyzer {
             if (text.length !in 2..16) return@forEach
             if (NOISE_LINE.matches(text) || isStatusText(text)) return@forEach
             if (!GEO_HINT.containsMatchIn(text)) return@forEach
-            result += text
+            // 地标必须过隐私门禁：地图边角偶现的「101房」等门牌不得进入外发地标。
+            if (LocalPrivacyRedactor.shouldBlockExternalMapSearch(text)) return@forEach
+            candidates += box
         }
-        return result.take(MAX_LANDMARKS)
+        // 有「送」图标时按到它的欧氏距离由近到远排序（送达点紧邻地标优先）。
+        val ordered = if (deliveryPin != null) {
+            candidates.sortedBy { box ->
+                val dx = (box.left + box.right) / 2f - (deliveryPin.left + deliveryPin.right) / 2f
+                val dy = box.centerY - deliveryPin.centerY
+                dx * dx + dy * dy
+            }
+        } else {
+            candidates.sortedWith(compareBy({ it.centerY }, { it.left }))
+        }
+        return ordered.map {
+            it.text.trim().trimStart('|', '｜', ' ').trim()
+        }.distinct().take(MAX_LANDMARKS)
+    }
+
+    /** 「送」图标正下方近邻中找楼层/单元标注，抽出楼层数字。 */
+    private fun findLandmarkFloorHint(
+        boxes: List<OcrLineBox>,
+        deliveryPin: OcrLineBox,
+        imageWidth: Int,
+    ): String? {
+        val pinCenterX = (deliveryPin.left + deliveryPin.right) / 2f
+        return boxes
+            .filter { box ->
+                box.text.trim() != DELIVERY_PIN_TEXT &&
+                    box.top >= deliveryPin.top &&
+                    (box.top - deliveryPin.top) <= deliveryPin.height * 4 &&
+                    kotlin.math.abs((box.left + box.right) / 2f - pinCenterX) <=
+                    imageWidth * 0.25f
+            }
+            .sortedBy { it.top }
+            .firstNotNullOfOrNull { box ->
+                FLOOR_HINT_PATTERN.find(box.text.trim())?.groupValues?.getOrNull(1)
+            }
+    }
+
+    /**
+     * 折行括号合并：第 i 行存在未闭合左括号，且下一行不是尾号/UI 噪点且含右括号或以房号数字开头，
+     * 合并为一行（最多连续合并 2 次）。典型：`某雅居（某雅居3栋2单元` + `502）`。
+     */
+    private fun mergeWrappedBracketRows(
+        rows: List<List<OcrLineBox>>,
+    ): List<List<OcrLineBox>> {
+        if (rows.isEmpty()) return rows
+        val merged = mutableListOf<List<OcrLineBox>>()
+        var index = 0
+        while (index < rows.size) {
+            var current = rows[index]
+            var currentText = current.joinToString(" ") { it.text }
+            var mergeCount = 0
+            while (mergeCount < 2 && index + 1 < rows.size) {
+                val open = currentText.count { it == '（' || it == '(' }
+                val close = currentText.count { it == '）' || it == ')' }
+                if (open <= close) break
+                val next = rows[index + 1]
+                val nextText = next.joinToString(" ") { it.text }.trim()
+                if (nextText.isEmpty() ||
+                    PHONE_TAIL_ANCHOR.containsMatchIn(nextText) ||
+                    OrderScreenshotCleaner.isUiNoiseLine(nextText) ||
+                    OrderScreenshotCleaner.isMapOverlayLine(nextText)
+                ) {
+                    break
+                }
+                val hasClose = nextText.contains('）') || nextText.contains(')')
+                val startsWithRoom = STARTS_WITH_ROOM.containsMatchIn(nextText)
+                if (!hasClose && !startsWithRoom) break
+                current = current + next
+                currentText = current.joinToString(" ") { it.text }
+                index++
+                mergeCount++
+            }
+            merged += current
+            index++
+        }
+        return merged
     }
 
     private fun isStatusText(text: String): Boolean =

@@ -185,6 +185,29 @@ class OrderScreenshotCleanerTest {
     }
 
     @Test
+    fun categoryBracketAndShopAddressLinesAreMerchants() {
+        // 品类括号（糖水.小吃）剥离后命中甜品；商铺门面尾词直接命中。
+        assertTrue(OrderScreenshotCleaner.isLikelyMerchantLine("某甜品（糖水.小吃）"))
+        assertTrue(OrderScreenshotCleaner.isLikelyMerchantLine("某小厨（木桶饭.某店）"))
+        assertTrue(OrderScreenshotCleaner.isLikelyMerchantLine("某市某区某路1188号商铺"))
+        // 含户室的真实地址（1单元 + 201）绝不误判商家。
+        assertFalse(OrderScreenshotCleaner.isLikelyMerchantLine("新安东街24号1单元 201"))
+    }
+
+    @Test
+    fun doneOrderAndRatingCardsAreUiNoise() {
+        // 已完成订单的状态行与评价卡都是 UI 噪点。
+        assertTrue(OrderScreenshotCleaner.isUiNoiseLine("取送路线示意，仅供参考"))
+        assertTrue(OrderScreenshotCleaner.isUiNoiseLine("顾客所在楼是否可以上楼?"))
+        assertTrue(OrderScreenshotCleaner.isUiNoiseLine("商家出餐慢，已延长 12 分钟"))
+        assertTrue(OrderScreenshotCleaner.isUiNoiseLine("美团导航"))
+        assertTrue(OrderScreenshotCleaner.isUiNoiseLine("添加标记"))
+        assertTrue(OrderScreenshotCleaner.isUiNoiseLine("已对商家匿名"))
+        // 真实地址不受影响。
+        assertFalse(OrderScreenshotCleaner.isUiNoiseLine("南山社区 广场街30号二单元"))
+    }
+
+    @Test
     fun leadDistanceBeforeAddressIsStrippedButDoorplateKept() {
         // 行首 2–4 位数字 + 空格 + 明确地名 → 剥除距离数字；门牌 `102号楼 M座` 原样保留。
         assertEquals("清风巷 43号", OrderScreenshotCleaner.cleanLine("488 清风巷 43号"))

@@ -57,28 +57,73 @@ object CoordinateConverter {
     /**
      * 生成有序候选查询列表（去重、保序）：
      * 1) 括号平整版（`清风巷（43号一单元）` → `清风巷 43号一单元`），空括号直接丢弃；
-     * 2) 逐级剥离末尾单元/梯/层 → 栋/号楼/幢/座/号院 → 纯门牌号（支持阿拉伯与中文数字），
-     *    例如 `清风巷 43号一单元` → `清风巷 43号` → `清风巷`。
+     * 2) 重叠前缀去重：`清风雅居 清风雅居3栋2单元` → `清风雅居3栋2单元`（保留更完整的一段）；
+     * 3) 逐级剥离末尾单元/梯/层 → 栋/号楼/幢/座/号院 → 纯门牌号（支持阿拉伯与中文数字），
+     *    例如 `清风巷 43号一单元` → `清风巷 43号` → `清风巷`；
+     * 4) 多段地址（`南山社区 广场街30号二单元`）额外追加每个独立段及其去门牌版，
+     *    提高高德 / 系统 Geocoder 的命中率。
      *
      * 高德对带具体单元/门牌的地址容易解析失败或漂移到街道中心，逐级回退能稳定命中同城小区。
      */
     fun normalizeAddressQueryCandidates(rawAddress: String): List<String> {
         val clean = rawAddress.trim()
         if (clean.isEmpty()) return emptyList()
-        val primary = flattenBrackets(clean)
-        if (primary.isEmpty()) return emptyList()
+        val flattened = flattenBrackets(clean)
+        if (flattened.isEmpty()) return emptyList()
+        val primary = collapseOverlappingPrefixes(flattened)
 
         val result = linkedSetOf<String>()
-        var current = primary
-        // 逐级剥后缀；每级都能成为更宽松的查询候选。步数上限兜底防止正则异常循环。
+        // 1) 主链：整串逐级剥离。
+        appendStripChain(result, primary)
+        // 2) 多段地址：仅展开「本身是地名主体」的独立段（含社区/路/街等），
+        //    避免把「43号一单元」「三号楼」这类纯门牌段当成独立查询拉偏。
+        val segments = primary.split(SEGMENT_SEPARATOR)
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+        if (segments.size >= 2) {
+            segments.filter { SEGMENT_BODY_HINT.containsMatchIn(it) }
+                .forEach { segment -> appendStripChain(result, segment) }
+        }
+        return result.toList()
+    }
+
+    /** 独立段必须含明确地名主体词才单独成候选，纯门牌/单元段不展开。 */
+    private val SEGMENT_BODY_HINT = Regex(
+        "路|街|道|巷|弄|小区|花园|公寓|大厦|广场|园|村|城|苑|社区|居|里|府|庭|院|镇",
+    )
+
+    /** 把 "A A+B" 这类重复前缀压成更完整的 "A+B"，避免查询串里同一地名出现两次。 */
+    private fun collapseOverlappingPrefixes(value: String): String {
+        val segments = value.split(SEGMENT_SEPARATOR).map { it.trim() }.filter { it.isNotEmpty() }
+        if (segments.size < 2) return value
+        val collapsed = mutableListOf<String>()
+        segments.forEach { segment ->
+            val previous = collapsed.lastOrNull()
+            when {
+                previous == null -> collapsed += segment
+                // 后一段以整段前缀开头（清水雅居 → 清风雅居3栋2单元）：替换为更完整的一段。
+                segment.startsWith(previous) -> {
+                    collapsed[collapsed.lastIndex] = segment
+                }
+                // 前一段是后一段的前缀，后一段更短则忽略后一段。
+                previous.startsWith(segment) -> Unit
+                else -> collapsed += segment
+            }
+        }
+        return collapsed.joinToString(" ")
+    }
+
+    /** 逐级剥离并把每一级加入候选集（去重保序）。 */
+    private fun appendStripChain(result: MutableSet<String>, start: String) {
+        var current = start
         var steps = 0
         while (steps++ < MAX_STRIP_STEPS) {
+            if (current.length < 2) break
             result += current
             val next = stripTrailingComponent(current)
             if (next == current) break
             current = next
         }
-        return result.toList()
     }
 
     /** 全角/半角括号统一压成空格，顺带去掉残留空括号与多余空白。 */
@@ -98,6 +143,8 @@ object CoordinateConverter {
         }
         return value
     }
+
+    private val SEGMENT_SEPARATOR = Regex("""\s+""")
 
     private val BRACKETS_AND_SEPARATORS = Regex("""[（）()\[\]【】]""")
 

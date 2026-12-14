@@ -1,6 +1,7 @@
 package com.quabtun.louji.util
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.asin
@@ -109,5 +110,34 @@ class CoordinateConverterTest {
         // 境外坐标不做偏移。
         assertEquals(35.6762, CoordinateConverter.gcj02ToWgs84(35.6762, 139.6503).first, 1e-9)
         assertEquals(139.6503, CoordinateConverter.gcj02ToWgs84(35.6762, 139.6503).second, 1e-9)
+    }
+
+    @Test
+    fun bracketedDuplicatePrefixCollapsesToFullerSegment() {
+        // `清风雅居（清风雅居3栋2单元）` 扁平化后是「清风雅居 清风雅居3栋2单元」，
+        // 必须去重成更完整的「清风雅居3栋2单元」，不能把同一地名查两遍。
+        val candidates = CoordinateConverter.normalizeAddressQueryCandidates(
+            "清风雅居（清风雅居3栋2单元）",
+        )
+        assertTrue("应含更完整的整串：$candidates", "清风雅居3栋2单元" in candidates)
+        assertFalse(
+            "不应保留重复前缀的碎串：$candidates",
+            "清风雅居 清风雅居3栋2单元" in candidates,
+        )
+        assertEquals("主候选必须排最前", "清风雅居3栋2单元", candidates.first())
+    }
+
+    @Test
+    fun multiSegmentAddressAppendsIndependentSegments() {
+        // `南山社区 广场街30号二单元`：除完整组合外，还要追加独立段及其去门牌版。
+        val candidates = CoordinateConverter.normalizeAddressQueryCandidates(
+            "南山社区 广场街30号二单元",
+        )
+        assertTrue("应含完整组合：$candidates", "南山社区 广场街30号二单元" in candidates)
+        assertTrue("应含独立段 南山社区：$candidates", "南山社区" in candidates)
+        assertTrue("应含去单元段 广场街30号：$candidates", "广场街30号" in candidates)
+        assertTrue("应含去门牌段 广场街：$candidates", "广场街" in candidates)
+        // 去重保序。
+        assertEquals("候选不应重复", candidates.size, candidates.distinct().size)
     }
 }

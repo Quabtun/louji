@@ -14,11 +14,12 @@ data class CleanedOrderText(
 
 object OrderScreenshotCleaner {
 
-    /** 订单卡起始的强锚点：倒计时 / 预计送达 / 订单号 #N / 平台横幅 / 地址标签。 */
+    /** 订单卡起始的强锚点：倒计时 / 预计送达 / 订单号 #N / 平台横幅 / 地址标签 / 已完成状态。 */
     private val ORDER_HEAD_ANCHOR = Regex(
         "剩余\\s*\\d+\\s*分钟|预计.*送达|\\d{1,2}:\\d{2}\\s*前送达" +
             "|(?:^|\\s)#\\d{1,4}(?:\\s|$)|建议优先面对面交付|携手打造更省心" +
-            "|送货地址|收货地址|配送地址|顾客地址",
+            "|送货地址|收货地址|配送地址|顾客地址" +
+            "|订单已送达|订单已完成|订单已取消",
     )
 
     /** 显式地址标签（只在“看起来像截图”时才据此截断，避免砍掉普通粘贴文本上方的备注）。 */
@@ -30,10 +31,11 @@ object OrderScreenshotCleaner {
     /** 行首距离前缀（如「488 m 」）。 */
     private val DISTANCE_PREFIX = Regex("^\\s*\\d+(?:\\.\\d+)?\\s*(?:m|M|米|km|KM|公里)\\b")
 
-    /** 底部货品与操作栏截断锚点。 */
+    /** 底部货品与操作栏截断锚点（含已完成订单的评价卡）。 */
     private val BOTTOM_ANCHOR = Regex(
         "^(?:货品|商品|商品清单|实付|小计|优惠|打包费|配送费" +
-            "|未联系|遇到问题|拍照送达|我已送达|确认送达|已送达)",
+            "|未联系|遇到问题|拍照送达|我已送达|确认送达|已送达" +
+            "|对该商家满意吗|对该顾客满意吗|已对商家匿名|已对顾客匿名)",
     )
 
     private val STATUS_TIME = Regex("^\\d{1,2}:\\d{2}$")
@@ -41,6 +43,24 @@ object OrderScreenshotCleaner {
     private val ETA_LINE = Regex(".*\\d{1,2}:\\d{2}\\s*前送达.*|^预计.*送达$")
     private val PLATFORM_BANNER = Regex("^建议优先面对面交付.*$|^携手打造更省心.*$")
     private val DELIVERY_PROGRESS_LINE = Regex("^已出餐.*$|^待取餐.*$|^配送中.*$")
+
+    /** 取送路线示意 / 交规提示（地图 UI 文字，不是地址）。 */
+    private val ROUTE_HINT_LINE = Regex(
+        "取送路线示意.*|非导航规划.*|请遵守交规.*",
+    )
+
+    /** 「顾客所在楼是否可以上楼?」这类问卷式提示。 */
+    private val UPSTAIRS_HINT_LINE = Regex("顾客所在楼是否可以上楼.*")
+
+    /** 商家出餐慢 / 已延长 / 查看审核详情（进度提示，不是地址）。 */
+    private val MERCHANT_DELAY_LINE = Regex(
+        "^商家出餐慢.*|^已延长\\s*\\d+\\s*分钟.*|^查看审核详情.*",
+    )
+
+    /** 地图底部单独出现的操作按钮 / 评价按钮字。 */
+    private val MAP_ACTION_BUTTON_LINE = Regex(
+        "^(?:美团导航|添加标记|不满意|满意|是|否|已对商家匿名|已对顾客匿名)$",
+    )
     private val UI_BUTTON_LINE = Regex(
         "^(?:反馈|骑行|步行|导航|未联系|遇到问题|拍照送达|我已送达|确认送达)$",
     )
@@ -75,6 +95,9 @@ object OrderScreenshotCleaner {
     /** 末尾括号分店后缀（如 `(中心店)`、`（二店）`、`（平沙分店）`）。 */
     private val BRANCH_SUFFIX = Regex("""[(（][^)）]{1,8}(?:店|分店)[)）]$""")
 
+    /** 末尾任意括号的品类/分店后缀（最多 14 字，如 `（糖水.小吃）`、`（木桶饭.某店）`）。 */
+    private val TRAILING_BRANCH_OR_CATEGORY = Regex("""[(（][^)）]{1,14}[)）]$""")
+
     /** 纯地图碎片：`1栋`、`3号楼`、`1单元4层`、`西北门` 等，本身不是有效地址。 */
     private val MAP_FRAGMENT = Regex(
         "^\\d+\\s*(?:栋|号楼|座|单元|层|楼)$|^\\d+单元\\d+层$|^(?:[东南西北]{1,2})?门$",
@@ -93,7 +116,12 @@ object OrderScreenshotCleaner {
             "|炸鸡|汉堡|披萨|小厨|粥铺|馆|小吃|烧腊|餐饮|卤味|熟食|茶楼|酒楼|食府|快餐" +
             "|料理|寿司|串串|麻辣烫|米线|螺蛳粉|煲仔饭|私房菜|包子铺|汤包|鲜果|生鲜|百货" +
             "|商行|诊所|酒店|宾馆|客栈|工作室|大排档|烤肉|烤鱼|鸡公煲|砂锅|水饺|拉面|牛肉面" +
-            "|酸菜鱼|冒菜|铁板烧|饮品|果汁|冰淇淋|面包|熟食店)\\s*$",
+            "|酸菜鱼|冒菜|铁板烧|饮品|果汁|冰淇淋|面包|熟食店" +
+            // 商铺门面类（已完成订单页的「…号商铺」行）。
+            "|商铺|门面|门店|档口|铺面|水产" +
+            // 饭/粉/面类尾词只允许完整品类词，避免把「解放路」「建面」等地名误判为商家。
+            "|木桶饭|炒饭|盖浇饭|石锅饭|猪脚饭|煲仔饭|米饭|米粉|河粉|肠粉|酸辣粉" +
+            "|牛肉粉|拉面|拌面|炒面|汤面)\\s*$",
     )
 
     /** 明确户室/单元信息（商家名通常不含这些）。 */
@@ -233,7 +261,11 @@ object OrderScreenshotCleaner {
             PLATFORM_BANNER.matches(line) ||
             UI_BUTTON_LINE.matches(line) ||
             HASH_ORDER_LINE.matches(line) ||
-            DELIVERY_PROGRESS_LINE.matches(line)
+            DELIVERY_PROGRESS_LINE.matches(line) ||
+            ROUTE_HINT_LINE.matches(line.trim()) ||
+            UPSTAIRS_HINT_LINE.matches(line.trim()) ||
+            MERCHANT_DELAY_LINE.matches(line.trim()) ||
+            MAP_ACTION_BUTTON_LINE.matches(line.trim())
 
     /** 手机状态栏（时间+网速/信号/电量、纯电量、单个地图按钮字）。 */
     private fun isStatusBarLine(line: String): Boolean {
@@ -288,13 +320,18 @@ object OrderScreenshotCleaner {
      * 判定前先剥离尾部下拉箭头与括号分店后缀；含明确户室号/单元的地址行不算商家。
      */
     fun isLikelyMerchantLine(line: String): Boolean {
-        var value = line.trim()
-        if (value.isEmpty()) return false
-        if (EXPLICIT_ROOM.containsMatchIn(value)) return false
-        // 剥离尾部下拉符号与末尾括号分店后缀后再判商家。
-        value = value.replace(TRAILING_ARROW_SUFFIX, "").replace(BRANCH_SUFFIX, "").trim()
-        if (value.isEmpty()) return false
-        if (EXPLICIT_ROOM.containsMatchIn(value)) return false
-        return MERCHANT_SUFFIX.containsMatchIn(value)
+        val original = line.trim()
+        if (original.isEmpty()) return false
+        if (EXPLICIT_ROOM.containsMatchIn(original)) return false
+        // 剥离前命中即可（如「某市某路1188号商铺」）。
+        if (MERCHANT_SUFFIX.containsMatchIn(original)) return true
+        // 再剥离尾部下拉符号与末尾分店/品类括号后重测（如「某甜品（糖水.小吃）」→「某甜品」）。
+        val stripped = original
+            .replace(TRAILING_ARROW_SUFFIX, "")
+            .replace(TRAILING_BRANCH_OR_CATEGORY, "")
+            .trim()
+        if (stripped.isEmpty()) return false
+        if (EXPLICIT_ROOM.containsMatchIn(stripped)) return false
+        return MERCHANT_SUFFIX.containsMatchIn(stripped)
     }
 }
