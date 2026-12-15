@@ -48,8 +48,13 @@
 | `ui/theme/Color.kt` / `Theme.kt` | `LightBackground` 调通 + 注入 `LocalLouJiGlassColors` |
 | `DESIGN.md` | 世界替换说明（玻璃拟态取代旧扁平台账线体系） |
 
-## 零损伤核对
+## 覆盖安装验证（2.8.0 → 2.9.0）
 
+- 基线：下载 v2.8.0（versionCode 47）arm64-v8a 安装到 API 35 模拟器（LouJiAudit 5558），入库 1 条白名单记录（`Qingfeng upgrade`）。
+- `adb install -r louji-v2.9.0-arm64-v8a.apk` → Success，versionCode **47 → 48** / `2.8.0 → 2.9.0`（`dumpsys package` 实测）。
+- 冷启动（force-stop 后重开）后白名单仍 **1** 条、黑名单 **0**，记录完整保留；Room 仍为 v8。
+
+## 零损伤核对
 - 既有 `testTag(...)`：8 个页面文件与 HEAD 逐一 `diff` **无改动**。
 - 业务页面文件（除 `Glass.kt`）**未新增**任何 `Color.White` / `Color.Black` / `Color(0x...)`。
 - 冻结项（ViewModel / Room / OrderTextRecognizer / AI 出站脱敏 / AddressGeocoder / LocationHelper / Motion.kt / Common.kt / MainActivity.kt）**未改**。
