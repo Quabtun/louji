@@ -27,12 +27,14 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -54,11 +56,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Search
@@ -90,6 +92,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
@@ -145,6 +148,10 @@ import com.quabtun.louji.ui.components.SectionHeader
 import com.quabtun.louji.ui.components.SemanticPill
 import com.quabtun.louji.ui.components.StatusStamp
 import com.quabtun.louji.ui.components.TrustListBadge
+import com.quabtun.louji.ui.theme.LocalLouJiGlassColors
+import com.quabtun.louji.ui.theme.LouJiGlassCard
+import com.quabtun.louji.ui.theme.LouJiGlassHairline
+import com.quabtun.louji.ui.theme.LouJiGlassPill
 import com.quabtun.louji.ui.theme.LocalLouJiStatusColors
 import com.quabtun.louji.ui.theme.TabularNumbers
 import com.quabtun.louji.util.ExternalMapNavigator
@@ -340,6 +347,8 @@ private fun BoxScope.MapCanvas(
     var canvasHeightPx by remember { mutableIntStateOf(0) }
     var canvasTopPx by remember { mutableIntStateOf(0) }
     var topBarHeightPx by remember { mutableIntStateOf(0) }
+    // 顶部浮动控制区（搜索/筛选/提示条）在画布内的底边像素；右侧 Dock 依此下移避让，数学上杜绝遮挡。
+    var topControlsBottomPx by remember { mutableIntStateOf(0) }
     var adjustCardTopPx by remember { mutableIntStateOf(0) }
     var adjustCardHeightPx by remember { mutableIntStateOf(0) }
     val cardBottomGapPx = MapAdjustGeometry.cardBottomGapPx(
@@ -891,23 +900,23 @@ private fun BoxScope.MapCanvas(
             .align(Alignment.TopCenter)
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .onGloballyPositioned {
+                // 仅在搜索下拉收起时记录底边，确保 map_search_panel 高度绝不计入 topControlsBottomPx。
+                if (!searchPanelOpen) {
+                    topControlsBottomPx = (it.boundsInRoot().bottom - canvasTopPx).toInt()
+                }
+            },
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Surface(
+            LouJiGlassPill(
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(
-                    1.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                ),
-                shadowElevation = 4.dp,
+                shape = RoundedCornerShape(16.dp),
+                elevated = true,
             ) {
                 OutlinedTextField(
                     value = ui.searchQuery,
@@ -987,16 +996,10 @@ private fun BoxScope.MapCanvas(
                         },
                 )
             }
-            Surface(
+            LouJiGlassPill(
+                shape = RoundedCornerShape(16.dp),
+                elevated = true,
                 onClick = { showPinListSheet = true },
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(
-                    1.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                ),
-                shadowElevation = 4.dp,
             ) {
                 Text(
                     text = "${ui.filteredMarkers.size} 个点位",
@@ -1033,16 +1036,10 @@ private fun BoxScope.MapCanvas(
             enter = fadeIn(),
             exit = fadeOut(),
         ) {
-            Surface(
+            LouJiGlassCard(
                 modifier = Modifier.fillMaxWidth().testTag("map_search_panel"),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(
-                    1.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                ),
-                shadowElevation = 4.dp,
+                shape = RoundedCornerShape(18.dp),
+                elevated = true,
             ) {
                 Column(
                     modifier = Modifier
@@ -1171,21 +1168,15 @@ private fun BoxScope.MapCanvas(
                 }
             }
         }
-        Surface(
+        LouJiGlassPill(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            border = BorderStroke(
-                1.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-            ),
-            shadowElevation = 2.dp,
+            shape = RoundedCornerShape(16.dp),
+            elevated = true,
         ) {
             Row(
                 modifier = Modifier
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 MapPinFilter.entries.forEach { filter ->
@@ -1211,39 +1202,43 @@ private fun BoxScope.MapCanvas(
             }
         }
         AnimatedVisibility(visible = !hasPermission) {
-            Surface(
+            LouJiGlassPill(
                 modifier = Modifier.fillMaxWidth().testTag("map_permission_hint"),
-                shape = RoundedCornerShape(12.dp),
-                color = statusColors.infoContainer,
-                contentColor = statusColors.onInfoContainer,
-                border = BorderStroke(1.dp, statusColors.info.copy(alpha = 0.28f)),
+                shape = RoundedCornerShape(14.dp),
+                elevated = false,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_locate),
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = statusColors.info,
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text(
                         text = "开启定位后可查看当前位置",
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    TextButton(onClick = onRequestPermission) { Text("开启") }
+                    TextButton(
+                        onClick = onRequestPermission,
+                        modifier = Modifier.heightIn(min = 32.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) { Text("开启") }
                 }
             }
         }
         AnimatedVisibility(visible = !ui.currentPlaceName.isNullOrBlank()) {
-            Surface(
+            LouJiGlassPill(
                 modifier = Modifier.fillMaxWidth().testTag("map_current_place"),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-            contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(
-                    1.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                ),
+                shape = RoundedCornerShape(14.dp),
+                elevated = false,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
@@ -1265,15 +1260,13 @@ private fun BoxScope.MapCanvas(
         }
         // 绑定引导：提示在地图上点击/长按为记录设位置。
         ui.bindingRecord?.let { binding ->
-            Surface(
+            LouJiGlassPill(
                 modifier = Modifier.fillMaxWidth().testTag("map_binding_banner"),
-                shape = RoundedCornerShape(12.dp),
-                color = statusColors.infoContainer,
-                contentColor = statusColors.onInfoContainer,
-                border = BorderStroke(1.dp, statusColors.info.copy(alpha = 0.28f)),
+                shape = RoundedCornerShape(14.dp),
+                elevated = false,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -1283,24 +1276,23 @@ private fun BoxScope.MapCanvas(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    TextButton(onClick = viewModel::cancelBindingRecord) { Text("取消") }
+                    TextButton(
+                        onClick = viewModel::cancelBindingRecord,
+                        modifier = Modifier.heightIn(min = 32.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) { Text("取消") }
                 }
             }
         }
         // 未定位记录入口：一键自动解析 + 手动点选绑定。
         if (ui.unlocatedRecords.isNotEmpty()) {
-            Surface(
+            LouJiGlassPill(
                 modifier = Modifier.fillMaxWidth().testTag("map_unlocated_chip"),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(
-                    1.dp,
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                ),
+                shape = RoundedCornerShape(14.dp),
+                elevated = false,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -1312,6 +1304,8 @@ private fun BoxScope.MapCanvas(
                     TextButton(
                         onClick = { viewModel.syncUnlocatedRecords() },
                         enabled = !ui.resolvingUnlocated,
+                        modifier = Modifier.heightIn(min = 32.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     ) {
                         if (ui.resolvingUnlocated) {
                             CircularProgressIndicator(
@@ -1322,7 +1316,11 @@ private fun BoxScope.MapCanvas(
                             Text("自动解析")
                         }
                     }
-                    TextButton(onClick = { showUnlocatedPanel = true }) { Text("手动绑定") }
+                    TextButton(
+                        onClick = { showUnlocatedPanel = true },
+                        modifier = Modifier.heightIn(min = 32.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) { Text("手动绑定") }
                 }
             }
         }
@@ -1379,84 +1377,149 @@ private fun BoxScope.MapCanvas(
         }
     }
 
-    // ---- Right floating toolbar（拖动模式只保留定位 + 放大 + 缩小，并上移到顶部下方） ----
+    // ---- Right floating toolbar ----
+    // 常规模式：8 颗按钮归拢为 3 组竖向磨砂玻璃胶囊，用 TopEnd + 顶部提示条实测底边像素精确下移，
+    // 从数学上保证永远不遮挡「开启 / 自动解析 / 手动绑定」任一像素。
+    // 拖动模式：仅保留「定位 + 放大 + 缩小」单胶囊，置于顶部下方避开极简条与中心大头针。
+    // 展开搜索下拉或弹出底部卡片时常规右侧胶囊淡出避让；拖动模式始终可见。
+    val hideNormalRightDock = !isAdjusting && (
+        (searchPanelOpen && ui.searchQuery.isNotBlank()) ||
+            ui.selectedPin != null ||
+            ui.pickedPoint != null ||
+            ui.expandedCluster != null ||
+            showUnlocatedPanel
+        )
     Column(
         modifier = if (isAdjusting) {
             Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
-                .padding(end = 14.dp, top = 56.dp)
+                .padding(end = 12.dp, top = 56.dp)
         } else {
             Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 14.dp)
+                .align(Alignment.TopEnd)
+                // 首帧 topControlsBottomPx 尚未测得（<=0）时隐藏，测量完成后立即显示，避免压住状态栏/搜索条。
+                .alpha(if (topControlsBottomPx <= 0) 0f else 1f)
+                .padding(
+                    top = with(LocalDensity.current) { topControlsBottomPx.toDp() } + 10.dp,
+                    end = 12.dp,
+                    // 极小屏防越界兜底：底部留白避免撞到底部浮卡。
+                    bottom = 84.dp,
+                )
+                .verticalScroll(rememberScrollState())
         },
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (!isAdjusting) {
-            MapCompassButton(
-                bearing = mapBearing,
-                azimuth = deviceAzimuth,
-                tag = "map_compass",
-                onClick = {
-                    runCatching {
-                        mapView.map?.animateCamera(CameraUpdateFactory.changeBearing(0f), 320L, null)
+            AnimatedVisibility(visible = !hideNormalRightDock, enter = fadeIn(), exit = fadeOut()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MapGlassControlDock {
+                        MapCompassButton(
+                            bearing = mapBearing,
+                            azimuth = deviceAzimuth,
+                            tag = "map_compass",
+                            onClick = {
+                                runCatching {
+                                    mapView.map?.animateCamera(
+                                        CameraUpdateFactory.changeBearing(0f),
+                                        320L,
+                                        null,
+                                    )
+                                }
+                            },
+                        )
+                        LouJiGlassHairline()
+                        MapPerspectiveButton(
+                            perspective = ui.perspective,
+                            tag = "map_perspective",
+                            onClick = viewModel::togglePerspective,
+                        )
+                        LouJiGlassHairline()
+                        MapControlButton(
+                            iconRes = R.drawable.ic_layers,
+                            label = "切换地图图层，当前${layer.label}",
+                            tag = "map_layer",
+                            onClick = { layer = layer.next() },
+                        )
+                        LouJiGlassHairline()
+                        MapControlButton(
+                            iconRes = R.drawable.ic_traffic,
+                            label = "路况开关",
+                            tag = "map_traffic",
+                            selected = ui.trafficEnabled,
+                            onClick = viewModel::toggleTraffic,
+                        )
                     }
-                },
-            )
-            MapPerspectiveButton(
-                perspective = ui.perspective,
-                tag = "map_perspective",
-                onClick = viewModel::togglePerspective,
-            )
-        }
-        MapControlButton(
-            iconRes = R.drawable.ic_locate,
-            label = "回到当前位置",
-            loading = ui.locating,
-            tag = "map_locate",
-            onClick = {
-                if (hasPermission) viewModel.locateMe(context) else onRequestPermission()
-            },
-        )
-        if (!isAdjusting) {
-            MapControlButton(
-                iconRes = R.drawable.ic_layers,
-                label = "切换地图图层，当前${layer.label}",
-                tag = "map_layer",
-                onClick = { layer = layer.next() },
-            )
-            MapControlButton(
-                iconRes = R.drawable.ic_traffic,
-                label = "路况开关",
-                tag = "map_traffic",
-                selected = ui.trafficEnabled,
-                onClick = viewModel::toggleTraffic,
-            )
-        }
-        MapControlButton(
-            icon = Icons.Filled.Add,
-            label = "放大地图",
-            tag = "map_zoom_in",
-            onClick = {
-                runCatching { mapView.map?.animateCamera(CameraUpdateFactory.zoomIn()) }
-            },
-        )
-        MapControlButton(
-            iconRes = R.drawable.ic_zoom_out,
-            label = "缩小地图",
-            tag = "map_zoom_out",
-            onClick = {
-                runCatching { mapView.map?.animateCamera(CameraUpdateFactory.zoomOut()) }
-            },
-        )
-        if (!isAdjusting) {
-            MapControlButton(
-                iconRes = R.drawable.ic_pin,
-                label = "总览全部点位",
-                tag = "map_overview",
-                onClick = { moveToOverview() },
-            )
+                    MapGlassControlDock {
+                        MapControlButton(
+                            icon = Icons.Filled.Add,
+                            label = "放大地图",
+                            tag = "map_zoom_in",
+                            onClick = {
+                                runCatching { mapView.map?.animateCamera(CameraUpdateFactory.zoomIn()) }
+                            },
+                        )
+                        LouJiGlassHairline()
+                        MapControlButton(
+                            iconRes = R.drawable.ic_zoom_out,
+                            label = "缩小地图",
+                            tag = "map_zoom_out",
+                            onClick = {
+                                runCatching { mapView.map?.animateCamera(CameraUpdateFactory.zoomOut()) }
+                            },
+                        )
+                    }
+                    MapGlassControlDock {
+                        MapControlButton(
+                            iconRes = R.drawable.ic_locate,
+                            label = "回到当前位置",
+                            loading = ui.locating,
+                            tag = "map_locate",
+                            onClick = {
+                                if (hasPermission) viewModel.locateMe(context) else onRequestPermission()
+                            },
+                        )
+                        LouJiGlassHairline()
+                        MapControlButton(
+                            iconRes = R.drawable.ic_pin,
+                            label = "总览全部点位",
+                            tag = "map_overview",
+                            onClick = { moveToOverview() },
+                        )
+                    }
+                }
+            }
+        } else {
+            // 拖动模式：定位 + 放大 + 缩小 单胶囊。
+            MapGlassControlDock {
+                MapControlButton(
+                    iconRes = R.drawable.ic_locate,
+                    label = "回到当前位置",
+                    loading = ui.locating,
+                    tag = "map_locate",
+                    onClick = {
+                        if (hasPermission) viewModel.locateMe(context) else onRequestPermission()
+                    },
+                )
+                LouJiGlassHairline()
+                MapControlButton(
+                    icon = Icons.Filled.Add,
+                    label = "放大地图",
+                    tag = "map_zoom_in",
+                    onClick = {
+                        runCatching { mapView.map?.animateCamera(CameraUpdateFactory.zoomIn()) }
+                    },
+                )
+                LouJiGlassHairline()
+                MapControlButton(
+                    iconRes = R.drawable.ic_zoom_out,
+                    label = "缩小地图",
+                    tag = "map_zoom_out",
+                    onClick = {
+                        runCatching { mapView.map?.animateCamera(CameraUpdateFactory.zoomOut()) }
+                    },
+                )
+            }
         }
     }
 
@@ -1743,6 +1806,37 @@ private fun BoxScope.MapCanvas(
     }
 }
 
+/**
+ * 右侧工具栏的 macOS 竖向磨砂玻璃胶囊：单张玻璃底 + 1dp 镜面高光顶边 + 柔和阴影，
+ * 内部按钮透明排列，相邻按钮以 [LouJiGlassHairline] 轻隔。禁止对地图 MapView 施加 blur。
+ */
+@Composable
+private fun MapGlassControlDock(content: @Composable ColumnScope.() -> Unit) {
+    val glass = LocalLouJiGlassColors.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = glass.elevatedFill,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 0.dp,
+        shadowElevation = 6.dp,
+    ) {
+        Column(
+            // 关键：LouJiGlassHairline 基于 Material3 HorizontalDivider，默认 fillMaxWidth；
+            // 必须给内层 Column 固定 44dp 宽度，否则分隔线会把胶囊撑成整屏宽、令 TopEnd 失效。
+            modifier = Modifier
+                .width(44.dp)
+                .border(
+                    width = 1.dp,
+                    brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(glass.rimTop, glass.rimBottom),
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                ),
+            content = content,
+        )
+    }
+}
+
 @Composable
 private fun MapControlButton(
     label: String,
@@ -1754,25 +1848,23 @@ private fun MapControlButton(
     onClick: () -> Unit,
 ) {
     val contentColor = if (selected) {
-        MaterialTheme.colorScheme.onPrimaryContainer
+        MaterialTheme.colorScheme.primary
     } else {
         MaterialTheme.colorScheme.onSurface
     }
     Surface(
         onClick = onClick,
         enabled = !loading,
-        modifier = Modifier.size(48.dp).testTag(tag),
-        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.size(width = 44.dp, height = 40.dp).testTag(tag),
+        shape = RoundedCornerShape(0.dp),
         color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
+            LocalLouJiGlassColors.current.dockActiveFill
         } else {
-            MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+            Color.Transparent
         },
-        border = BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-        ),
-        shadowElevation = 4.dp,
+        contentColor = contentColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
     ) {
         Box(contentAlignment = Alignment.Center) {
             when {
@@ -1819,14 +1911,11 @@ private fun MapCompassButton(
     val southColor = MaterialTheme.colorScheme.onSurfaceVariant
     Surface(
         onClick = onClick,
-        modifier = Modifier.size(48.dp).testTag(tag),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        border = BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-        ),
-        shadowElevation = 4.dp,
+        modifier = Modifier.size(width = 44.dp, height = 40.dp).testTag(tag),
+        shape = RoundedCornerShape(0.dp),
+        color = Color.Transparent,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
     ) {
         Canvas(modifier = Modifier.fillMaxSize().padding(10.dp)) {
             val center = Offset(size.width / 2f, size.height / 2f)
@@ -1947,13 +2036,10 @@ private fun AdjustLocationCard(
         keyboard?.hide()
         onLocateAddress()
     }
-    Surface(
+    LouJiGlassCard(
         modifier = modifier.fillMaxWidth().testTag("map_adjust_card"),
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = 10.dp,
+        elevated = true,
     ) {
         Column(
             modifier = if (state.collapsed) {
@@ -2176,23 +2262,20 @@ private fun MapPerspectiveButton(
     val selected = perspective == MapPerspective.VIEW_3D
     Surface(
         onClick = onClick,
-        modifier = Modifier.size(48.dp).testTag(tag),
-        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.size(width = 44.dp, height = 40.dp).testTag(tag),
+        shape = RoundedCornerShape(0.dp),
         color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
+            LocalLouJiGlassColors.current.dockActiveFill
         } else {
-            MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+            Color.Transparent
         },
         contentColor = if (selected) {
-            MaterialTheme.colorScheme.onPrimaryContainer
+            MaterialTheme.colorScheme.primary
         } else {
             MaterialTheme.colorScheme.onSurface
         },
-        border = BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-        ),
-        shadowElevation = 4.dp,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(
@@ -2219,13 +2302,10 @@ private fun SelectedPinCard(
     onNavigate: () -> Unit,
 ) {
     val statusColors = LocalLouJiStatusColors.current
-    Surface(
+    LouJiGlassCard(
         modifier = Modifier.fillMaxWidth().testTag("map_selected_card"),
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = 10.dp,
+        elevated = true,
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             if (onBackToCluster != null) {
@@ -2234,7 +2314,7 @@ private fun SelectedPinCard(
                     contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.KeyboardArrowLeft,
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
@@ -2289,10 +2369,10 @@ private fun SelectedPinCard(
                 }
                 if (groupSize > 1) {
                     IconButton(onClick = onPrevious, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Filled.KeyboardArrowLeft, contentDescription = "上一条")
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "上一条")
                     }
                     IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Filled.KeyboardArrowRight, contentDescription = "下一条")
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "下一条")
                     }
                 }
             }
@@ -2415,13 +2495,10 @@ private fun PickedPointCard(
     onCancel: () -> Unit,
     onCreate: () -> Unit,
 ) {
-    Surface(
+    LouJiGlassCard(
         modifier = Modifier.fillMaxWidth().testTag("map_picked_card"),
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = 10.dp,
+        elevated = true,
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2549,13 +2626,10 @@ private fun ClusterExpandCard(
     onClose: () -> Unit,
 ) {
     val statusColors = LocalLouJiStatusColors.current
-    Surface(
+    LouJiGlassCard(
         modifier = Modifier.fillMaxWidth().testTag("map_cluster_card"),
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = 10.dp,
+        elevated = true,
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2667,13 +2741,10 @@ private fun EmptyMapCard(
     hasAnyMarker: Boolean,
     onClearFilters: () -> Unit,
 ) {
-    Surface(
+    LouJiGlassCard(
         modifier = Modifier.fillMaxWidth().testTag("map_empty_hint"),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = 6.dp,
+        shape = RoundedCornerShape(20.dp),
+        elevated = true,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -2713,13 +2784,10 @@ private fun UnlocatedRecordsCard(
     onOpenDetail: (MapUnlocatedRecord) -> Unit,
     onClose: () -> Unit,
 ) {
-    Surface(
+    LouJiGlassCard(
         modifier = Modifier.fillMaxWidth().testTag("map_unlocated_card"),
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = 10.dp,
+        elevated = true,
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

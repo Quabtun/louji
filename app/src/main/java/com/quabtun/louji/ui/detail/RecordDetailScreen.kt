@@ -11,7 +11,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,7 +37,6 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,7 +45,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -90,6 +87,9 @@ import com.quabtun.louji.ui.components.SectionHeader
 import com.quabtun.louji.ui.components.StatusStamp
 import com.quabtun.louji.ui.components.TileSegmentedSelector
 import com.quabtun.louji.ui.components.TrustListBadge
+import com.quabtun.louji.ui.theme.LouJiGlassBackdrop
+import com.quabtun.louji.ui.theme.LouJiGlassCard
+import com.quabtun.louji.ui.theme.LouJiGlassHairline
 import com.quabtun.louji.ui.theme.LocalLouJiStatusColors
 import com.quabtun.louji.util.canOpenLabel
 import com.quabtun.louji.util.doorLabel
@@ -133,9 +133,10 @@ fun RecordDetailScreen(
         waited = true
     }
 
+    LouJiGlassBackdrop {
     Scaffold(
         modifier = Modifier.testTag("record_detail").semantics { testTagsAsResourceId = true },
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TopAppBar(
                 title = {
@@ -257,7 +258,7 @@ fun RecordDetailScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
                 ),
             )
         },
@@ -560,7 +561,7 @@ fun RecordDetailScreen(
                         }
 
                         Spacer(Modifier.height(20.dp))
-                        HorizontalDivider(color = LocalLouJiStatusColors.current.rule)
+                        LouJiGlassHairline()
                         Spacer(Modifier.height(12.dp))
                         Text(
                             text = "创建于 ${formatFullDateTime(item.record.createdAt)}",
@@ -578,6 +579,7 @@ fun RecordDetailScreen(
                 }
             }
         }
+    }
     }
 
     if (showDeleteDialog) {
@@ -611,11 +613,9 @@ fun RecordDetailScreen(
 @Composable
 private fun HeroCard(item: RecordWithAttachments) {
     val record = item.record
-    Surface(
+    LouJiGlassCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             Row(

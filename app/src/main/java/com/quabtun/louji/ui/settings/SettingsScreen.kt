@@ -3,9 +3,7 @@ package com.quabtun.louji.ui.settings
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,7 +18,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -28,11 +25,11 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -40,7 +37,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -54,13 +50,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -69,6 +64,12 @@ import com.quabtun.louji.data.AppSettings
 import com.quabtun.louji.data.ImportMode
 import com.quabtun.louji.model.ThemeMode
 import com.quabtun.louji.ui.components.SectionHeader
+import com.quabtun.louji.ui.theme.LocalLouJiGlassColors
+import com.quabtun.louji.ui.theme.LouJiGlassBackdrop
+import com.quabtun.louji.ui.theme.LouJiGlassCard
+import com.quabtun.louji.ui.theme.LouJiGlassHairline
+import com.quabtun.louji.ui.theme.LouJiSquircleIconBadge
+import com.quabtun.louji.ui.theme.louJiSwitchColors
 import com.quabtun.louji.ui.update.UpdateUiState
 import com.quabtun.louji.ui.update.UpdateViewModel
 import com.quabtun.louji.util.backupFileName
@@ -98,6 +99,7 @@ fun SettingsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showThemeDialog by remember { mutableStateOf(false) }
+    var showWorkRegionDialog by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var showAiConfig by remember { mutableStateOf(false) }
     var showAiIngest by remember { mutableStateOf(false) }
@@ -126,9 +128,10 @@ fun SettingsScreen(
         }
     }
 
+    LouJiGlassBackdrop {
     Scaffold(
         modifier = Modifier.testTag("settings_screen").semantics { testTagsAsResourceId = true },
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
         topBar = {
             TopAppBar(
                 title = { Text("我的", style = MaterialTheme.typography.titleLarge) },
@@ -143,7 +146,7 @@ fun SettingsScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = Color.Transparent,
                 ),
             )
         },
@@ -161,30 +164,33 @@ fun SettingsScreen(
                     .padding(horizontal = 20.dp)
                     .padding(top = 4.dp, bottom = 32.dp),
             ) {
-                SectionHeader("外观主题")
+                // ── 组 1：常规与偏好 ──────────────────────────────
+                SectionHeader("常规与偏好")
                 Spacer(Modifier.height(10.dp))
                 SettingsCard {
                     SettingsRow(
-                        title = "主题",
+                        title = "外观主题",
                         subtitle = when (settings.themeMode) {
                             ThemeMode.SYSTEM -> "跟随系统"
                             ThemeMode.LIGHT -> "浅色"
                             ThemeMode.DARK -> "深色"
                         },
+                        icon = R.drawable.ic_info,
                         onClick = { showThemeDialog = true },
+                    )
+                    LouJiGlassHairline(startIndent = 56.dp)
+                    SettingsRow(
+                        title = "工作区域（市 / 区）",
+                        subtitle = workRegionSubtitle(settings),
+                        icon = R.drawable.ic_pin,
+                        modifier = Modifier.testTag("settings_work_region"),
+                        onClick = { showWorkRegionDialog = true },
                     )
                 }
 
                 Spacer(Modifier.height(20.dp))
-                WorkRegionSection(
-                    settings = settings,
-                    detecting = workDetecting,
-                    onSave = viewModel::setWorkRegion,
-                    onDetect = { onResult -> viewModel.detectWorkRegionFromLocation(context, onResult) },
-                )
-
-                Spacer(Modifier.height(20.dp))
-                SectionHeader("数据备份与恢复")
+                // ── 组 2：数据与备份 ──────────────────────────────
+                SectionHeader("数据与备份")
                 Spacer(Modifier.height(10.dp))
                 SettingsCard {
                     SettingsRow(
@@ -198,8 +204,9 @@ fun SettingsScreen(
                         modifier = Modifier.testTag("settings_open_trash"),
                         onClick = onOpenTrash,
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    LouJiGlassHairline(startIndent = 56.dp)
                     ListItem(
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         headlineContent = { Text("每周备份提醒") },
                         supportingContent = { Text("超过一周未导出备份时，启动后提醒一次") },
                         trailingContent = {
@@ -207,22 +214,18 @@ fun SettingsScreen(
                                 checked = settings.backupReminderEnabled,
                                 onCheckedChange = viewModel::setBackupReminderEnabled,
                                 modifier = Modifier.testTag("backup_reminder_switch"),
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    checkedTrackColor = MaterialTheme.colorScheme.primaryContainer,
-                                    checkedBorderColor = MaterialTheme.colorScheme.primary,
-                                ),
+                                colors = louJiSwitchColors(),
                             )
                         },
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    LouJiGlassHairline(startIndent = 16.dp)
                     SettingsRow(
                         title = "导出备份",
                         subtitle = "打包记录和全部附件为 zip；可设密码 AES-256 加密",
                         icon = R.drawable.ic_export,
                         onClick = { showExportPasswordDialog = true },
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    LouJiGlassHairline(startIndent = 56.dp)
                     SettingsRow(
                         title = "导入备份",
                         subtitle = "从 zip 恢复；可选择合并或覆盖，兼容旧版备份",
@@ -233,45 +236,7 @@ fun SettingsScreen(
                             )
                         },
                     )
-                }
-
-                Spacer(Modifier.height(20.dp))
-                AiSettingsSection(
-                    config = aiConfig,
-                    onEnabledChange = viewModel::setAiEnabled,
-                    onOpenConfig = {
-                        viewModel.resetAiTestState()
-                        showAiConfig = true
-                    },
-                    onOpenIngest = {
-                        viewModel.dismissAiIngest()
-                        showAiIngest = true
-                    },
-                )
-
-                Spacer(Modifier.height(20.dp))
-                SectionHeader("效率工具")
-                Spacer(Modifier.height(10.dp))
-                SettingsCard {
-                    ListItem(
-                        headlineContent = { Text("识图 / 粘贴后自动保存") },
-                        supportingContent = {
-                            Text("系统分享直接入库；关闭后先填入表单确认")
-                        },
-                        trailingContent = {
-                            Switch(
-                                checked = settings.autoSaveOrders,
-                                onCheckedChange = viewModel::setAutoSaveOrders,
-                                modifier = Modifier.testTag("auto_save_switch"),
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    checkedTrackColor = MaterialTheme.colorScheme.primaryContainer,
-                                    checkedBorderColor = MaterialTheme.colorScheme.primary,
-                                ),
-                            )
-                        },
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    LouJiGlassHairline(startIndent = 56.dp)
                     SettingsRow(
                         title = "媒体占用",
                         subtitle = storage?.let {
@@ -283,10 +248,48 @@ fun SettingsScreen(
                 }
 
                 Spacer(Modifier.height(20.dp))
-                SectionHeader("版本更新与关于")
+                // ── 组 3：AI 智能与效率 ──────────────────────────
+                SectionHeader("AI 智能与效率")
+                Spacer(Modifier.height(10.dp))
+                SettingsCard {
+                    AiSettingsSection(
+                        config = aiConfig,
+                        onEnabledChange = viewModel::setAiEnabled,
+                        onOpenConfig = {
+                            viewModel.resetAiTestState()
+                            showAiConfig = true
+                        },
+                        onOpenIngest = {
+                            viewModel.dismissAiIngest()
+                            showAiIngest = true
+                        },
+                    )
+                    LouJiGlassHairline(startIndent = 56.dp)
+                    // 「识图 / 粘贴后自动保存」合入同一张分组玻璃卡，消除组 3 底部孤立单行卡。
+                    ListItem(
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        headlineContent = { Text("识图 / 粘贴后自动保存") },
+                        supportingContent = {
+                            Text("系统分享直接入库；关闭后先填入表单确认")
+                        },
+                        trailingContent = {
+                            Switch(
+                                checked = settings.autoSaveOrders,
+                                onCheckedChange = viewModel::setAutoSaveOrders,
+                                modifier = Modifier.testTag("auto_save_switch"),
+                                colors = louJiSwitchColors(),
+                            )
+                        },
+                    )
+                }
+
+                Spacer(Modifier.height(20.dp))
+                // ── 组 4：关于与更新 ──────────────────────────────
+                SectionHeader("关于与更新")
                 Spacer(Modifier.height(10.dp))
                 SettingsCard {
                     ListItem(
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         headlineContent = { Text("当前版本") },
                         supportingContent = {
                             Text(
@@ -295,8 +298,9 @@ fun SettingsScreen(
                             )
                         },
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    LouJiGlassHairline(startIndent = 16.dp)
                     ListItem(
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         headlineContent = { Text("自动检查更新") },
                         supportingContent = { Text("启动时最多每 24 小时检查一次") },
                         trailingContent = {
@@ -304,16 +308,13 @@ fun SettingsScreen(
                                 checked = settings.autoCheckUpdates,
                                 onCheckedChange = viewModel::setAutoCheckUpdates,
                                 modifier = Modifier.testTag("auto_update_switch"),
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    checkedTrackColor = MaterialTheme.colorScheme.primaryContainer,
-                                    checkedBorderColor = MaterialTheme.colorScheme.primary,
-                                ),
+                                colors = louJiSwitchColors(),
                             )
                         },
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    LouJiGlassHairline(startIndent = 16.dp)
                     ListItem(
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                         headlineContent = { Text("检查更新") },
                         supportingContent = {
                             Text(
@@ -376,14 +377,14 @@ fun SettingsScreen(
                                 }
                             },
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    LouJiGlassHairline(startIndent = 16.dp)
                     SettingsRow(
                         title = "GitHub 仓库",
                         subtitle = "Quabtun/louji · 源码与版本发布",
                         icon = R.drawable.ic_link,
                         onClick = onOpenGitHub,
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    LouJiGlassHairline(startIndent = 56.dp)
                     SettingsRow(
                         title = "隐私说明",
                         subtitle = "记录只存本机；联网用于更新、地图与可选 AI 分析",
@@ -406,6 +407,17 @@ fun SettingsScreen(
             }
         }
     }
+    }
+
+    // 工作区域设置对话框（与「常规与偏好」组内入口解耦）。
+    WorkRegionDialog(
+        visible = showWorkRegionDialog,
+        settings = settings,
+        detecting = workDetecting,
+        onDismiss = { showWorkRegionDialog = false },
+        onSave = viewModel::setWorkRegion,
+        onDetect = { onResult -> viewModel.detectWorkRegionFromLocation(context, onResult) },
+    )
 
     if (showAiConfig) {
         AiConfigSheet(
@@ -630,20 +642,12 @@ fun SettingsScreen(
 
 @Composable
 internal fun SettingsCard(content: @Composable () -> Unit) {
-    Column(
+    LouJiGlassCard(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 0.dp)
             .semantics(mergeDescendants = false) { },
     ) {
-        androidx.compose.material3.Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        ) {
-            Column { content() }
-        }
+        Column { content() }
     }
 }
 
@@ -651,12 +655,13 @@ internal fun SettingsCard(content: @Composable () -> Unit) {
 internal fun SettingsRow(
     title: String,
     subtitle: String,
+    modifier: Modifier = Modifier,
     icon: Int? = null,
     danger: Boolean = false,
-    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     ListItem(
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         headlineContent = {
             Text(
                 text = title,
@@ -667,11 +672,11 @@ internal fun SettingsRow(
         supportingContent = { Text(subtitle, style = MaterialTheme.typography.bodySmall) },
         leadingContent = icon?.let {
             {
-                Icon(
-                    painter = painterResource(it),
-                    contentDescription = null,
+                LouJiSquircleIconBadge(
+                    iconRes = it,
                     tint = if (danger) MaterialTheme.colorScheme.error
                     else MaterialTheme.colorScheme.onSurfaceVariant,
+                    containerColor = LocalLouJiGlassColors.current.recessedFill,
                 )
             }
         },
@@ -696,6 +701,7 @@ internal fun FunctionSwitchRow(
     tag: String,
 ) {
     ListItem(
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         headlineContent = { Text(title) },
         supportingContent = { Text(subtitle) },
         trailingContent = {
@@ -703,14 +709,19 @@ internal fun FunctionSwitchRow(
                 checked = checked,
                 onCheckedChange = onChecked,
                 modifier = Modifier.testTag(tag),
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    checkedTrackColor = MaterialTheme.colorScheme.primaryContainer,
-                    checkedBorderColor = MaterialTheme.colorScheme.primary,
-                ),
+                colors = louJiSwitchColors(),
             )
         },
     )
+}
+
+/** 工作区域的次级说明文案，供「常规与偏好」组入口行复用。 */
+private fun workRegionSubtitle(settings: AppSettings): String = when {
+    settings.workCity.isNotBlank() && settings.workDistrict.isNotBlank() ->
+        "${settings.workCity} · ${settings.workDistrict}"
+    settings.workCity.isNotBlank() -> settings.workCity
+    settings.workDistrict.isNotBlank() -> settings.workDistrict
+    else -> "未限制（按当前定位自动识别）· 设置后可防止重名地址漂移"
 }
 
 /**
@@ -718,125 +729,101 @@ internal fun FunctionSwitchRow(
  * 「从当前定位自动识别」只回填输入框，需用户点「保存」才生效。
  */
 @Composable
-private fun WorkRegionSection(
+private fun WorkRegionDialog(
+    visible: Boolean,
     settings: AppSettings,
     detecting: Boolean,
+    onDismiss: () -> Unit,
     onSave: (String, String) -> Unit,
     onDetect: (onResult: (String?, String?, String?) -> Unit) -> Unit,
 ) {
-    var showDialog by remember { mutableStateOf(false) }
-    var cityInput by remember { mutableStateOf("") }
-    var districtInput by remember { mutableStateOf("") }
+    if (!visible) return
+    var cityInput by remember(settings.workCity) { mutableStateOf(settings.workCity) }
+    var districtInput by remember(settings.workDistrict) { mutableStateOf(settings.workDistrict) }
     var detectError by remember { mutableStateOf<String?>(null) }
     val configured = settings.workCity.isNotBlank() || settings.workDistrict.isNotBlank()
-    val subtitle = when {
-        settings.workCity.isNotBlank() && settings.workDistrict.isNotBlank() ->
-            "${settings.workCity} · ${settings.workDistrict}"
-        settings.workCity.isNotBlank() -> settings.workCity
-        settings.workDistrict.isNotBlank() -> settings.workDistrict
-        else -> "未限制（按当前定位自动识别）· 设置后可防止重名地址漂移"
-    }
 
-    SectionHeader("工作区域")
-    Spacer(Modifier.height(10.dp))
-    SettingsCard {
-        SettingsRow(
-            title = "工作区域（市 / 区）",
-            subtitle = subtitle,
-            icon = R.drawable.ic_pin,
-            modifier = Modifier.testTag("settings_work_region"),
-            onClick = {
-                cityInput = settings.workCity
-                districtInput = settings.workDistrict
-                detectError = null
-                showDialog = true
-            },
-        )
-    }
-
-    if (showDialog) {
-        AlertDialog(
-            onDismissRequest = { showDialog = false },
-            title = { Text("工作区域") },
-            text = {
-                Column {
-                    Text(
-                        "设置后地址只在本市/本区内解析，避免同名小区、路名漂到外区。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = cityInput,
-                        onValueChange = { cityInput = it.take(20) },
-                        label = { Text("工作城市") },
-                        placeholder = { Text("如 珠海市 / 深圳市") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("input_work_city"),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = districtInput,
-                        onValueChange = { districtInput = it.take(20) },
-                        label = { Text("工作区 / 县") },
-                        placeholder = { Text("如 金湾区 / 南山区") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("input_work_district"),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    TextButton(
-                        onClick = {
-                            detectError = null
-                            onDetect { city, district, error ->
-                                if (city != null) cityInput = city
-                                if (district != null) districtInput = district
-                                detectError = error
-                            }
-                        },
-                        enabled = !detecting,
-                        modifier = Modifier.testTag("detect_work_region"),
-                    ) {
-                        if (detecting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                        }
-                        Text(if (detecting) "正在识别…" else "从当前定位自动识别")
-                    }
-                    detectError?.let { error ->
-                        Text(
-                            text = error,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-            },
-            confirmButton = {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("工作区域") },
+        text = {
+            Column {
+                Text(
+                    "设置后地址只在本市/本区内解析，避免同名小区、路名漂到外区。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = cityInput,
+                    onValueChange = { cityInput = it.take(20) },
+                    label = { Text("工作城市") },
+                    placeholder = { Text("如 珠海市 / 深圳市") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("input_work_city"),
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = districtInput,
+                    onValueChange = { districtInput = it.take(20) },
+                    label = { Text("工作区 / 县") },
+                    placeholder = { Text("如 金湾区 / 南山区") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("input_work_district"),
+                )
+                Spacer(Modifier.height(10.dp))
                 TextButton(
                     onClick = {
-                        onSave(cityInput.trim(), districtInput.trim())
-                        showDialog = false
+                        detectError = null
+                        onDetect { city, district, error ->
+                            if (city != null) cityInput = city
+                            if (district != null) districtInput = district
+                            detectError = error
+                        }
                     },
-                    modifier = Modifier.testTag("save_work_region"),
-                ) { Text("保存") }
-            },
-            dismissButton = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (configured) {
-                        TextButton(
-                            onClick = {
-                                onSave("", "")
-                                showDialog = false
-                            },
-                            modifier = Modifier.testTag("clear_work_region"),
-                        ) { Text("清空限制") }
+                    enabled = !detecting,
+                    modifier = Modifier.testTag("detect_work_region"),
+                ) {
+                    if (detecting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(6.dp))
                     }
-                    TextButton(onClick = { showDialog = false }) { Text("取消") }
+                    Text(if (detecting) "正在识别…" else "从当前定位自动识别")
                 }
-            },
-        )
-    }
+                detectError?.let { error ->
+                    Text(
+                        text = error,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onSave(cityInput.trim(), districtInput.trim())
+                    onDismiss()
+                },
+                modifier = Modifier.testTag("save_work_region"),
+            ) { Text("保存") }
+        },
+        dismissButton = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (configured) {
+                    TextButton(
+                        onClick = {
+                            onSave("", "")
+                            onDismiss()
+                        },
+                        modifier = Modifier.testTag("clear_work_region"),
+                    ) { Text("清空限制") }
+                }
+                TextButton(onClick = onDismiss) { Text("取消") }
+            }
+        },
+    )
 }

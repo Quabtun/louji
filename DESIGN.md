@@ -99,19 +99,21 @@ components:
 
 ## Overview
 
-**Creative North Star: "现代战术效率工具"（Modern Tactical Field Ledger）**
+**Creative North Star: "冷调玻璃台账"（Cool-Toned Glass Ledger）**
 
-> 2.0 起整体视觉改为清爽冷灰底 + 纯白卡片 + 单一安全琥珀行动色；旧版「混凝土纸色」已废弃，下方文字仅保留版式与规则部分的历史说明，颜色与组件以本页顶部 tokens 与「2.0 组件」章节为准。
+> 2.8.0 起视觉改为 **macOS Sequoia / Liquid Glass 玻璃化世界**：冷调珠光渐变画布 + 半透明磨砂玻璃卡片 + 1dp 镜面高光镜边 + 悬浮玻璃 Dock 胶囊底栏。旧版「现代战术效率工具（纯白卡片 + 1dp 台账线 + 扁平无投影）」已废弃；本页自 2.8.0 起以玻璃 tokens（`LouJiGlassColors` / `Glass.kt`）为准。历史版式与信息层级规则（楼层优先、状态印章、tabular numerals）仍然成立。
 
-楼记不是一张通用笔记卡片，而是一本骑手随身携带的楼道台账：一枚印章先告诉你「免爬 / 要爬」，一个巨大的楼层房号告诉你爬到哪，剩下的字段像运单一样一行行排好。Material 3 提供结构与交互，视觉取自骑手每天真正接触的东西——运单、楼层牌、手写记录和门口的安全标记。
+楼记不是一张通用笔记卡片，而是一本骑手随身携带的楼道台账：一枚印章先告诉你「免爬 / 要爬」，一个巨大的楼层房号告诉你爬到哪，剩下的字段像运单一样一行行排好。Material 3 提供结构与交互，视觉取自 macOS 系统设置与 iOS Liquid Glass——半透明磨砂层、柔和环境光斑、克制的镜面高光，把内容托在一层「玻璃」之上。
 
-整体气质是 **实用、直接、有一点工业感**。没有渐变、玻璃、光晕或装饰性阴影；信息靠字重、尺度和一条 1dp 的台账线分层。安全琥珀是唯一的行动色，信号绿只属于「免爬 / 会下来拿」，红色只用于删除和门锁异常。深色不是浅色的反相，而是夜班场景下的独立方案：墨色底、低对比边框、亮琥珀。
+整体气质是 **克制、通透、有材质感**。立体质感由四层叠加构成，不使用霓虹渐变或装饰性光晕：① 半透明磨砂玻璃层（表面 / 浮层 / 凹槽三档填充）；② 1dp 垂直渐变镜面高光顶边（Specular Rim）；③ 极轻内部顶光晕（Inner Top Sheen）；④ 柔和环境影（Surface shadowElevation，唯一允许的投影，仅用于玻璃卡片）。安全琥珀是唯一的行动色，信号绿只属于「免爬 / 会下来拿」，红色只用于删除和门锁异常。深色不是浅色的反相，而是夜班场景下的独立玻璃方案：深墨渐变画布、白色低透明度收边、亮琥珀。
 
 **Key Characteristics:**
 - 一枚状态印章先于一切文字被看到。
 - 巨型楼层/房号数字，tabular numerals，骑手在楼梯口一眼可读。
-- 台账横线、方正的卡片、6dp 印章圆角；没有胶囊状的过度圆角。
+- 冷调珠光渐变画布 + 半透明玻璃卡片 + 1dp 镜面镜边；圆角收敛为 18dp 卡片 / 999dp 胶囊。
+- 页面文件零硬编码颜色：一律经 `LocalLouJiGlassColors` 与 Material 语义色取值。
 - 一个页面只有一个主行动：新建在右下，表单保存固定在底部。
+- 悬浮玻璃 Dock 底栏占据 Column 底部槽位，**绝不覆盖 NavHost、绝不修改 MapAdjustGeometry**。
 - 深浅色、1.3× 字体、横屏和平板宽度都要成立。
 
 ## Icon
@@ -187,14 +189,16 @@ components:
 
 ## Elevation & Depth
 
-**Flat by default.** 页面和卡片之间靠表面色差 + 1dp 边框区分，不用投影。FAB 使用 Material 默认的轻投影，因为它是悬浮于台账之上的唯一行动。弹层（bottom sheet、dialog）使用 Material 的 tonal elevation，不额外叠加光晕。
+**Glass lit by one ambient light.** 页面与卡片之间靠「半透明磨砂层 + 1dp 镜面镜边 + 极轻顶光晕 + 柔和环境影」四层叠加区分层级，而非纯色差。仅玻璃卡片/胶囊允许一层柔和投影（常规 2dp、悬浮浮层 8dp）；凹槽（如分段控件底槽）用更深的 `recessedFill` 不投影。弹层（bottom sheet、dialog）使用 Material tonal elevation，不额外叠加光晕。**`Modifier.blur` 只用于 `LouJiGlassBackdrop` 底层非交互环境光斑，且带 `Build.VERSION.SDK_INT >= S` 守卫；严禁对交互卡片、列表文字或地图 `MapView`/`TextureMapView` 加 blur。**
 
 ### Named Rules
-**The One Surface Rule.** 卡片只声明一种边界：1dp 描边（或表面色差），不同时叠加大阴影。
+**The One Surface Rule.** 卡片只声明一种边界：半透明玻璃填充 + 1dp 镜面镜边；常规卡片只叠一层柔和环境影，不叠加多重大阴影。
 
 ## Shapes
 
-- **卡片**: 16dp 圆角，1dp 描边；像一张压在桌面上的运单。
+- **玻璃卡片**: 18dp 圆角（`LouJiGlassCard` 默认），1dp 镜面镜边；像一块压在画布上的磨砂玻璃。
+- **玻璃胶囊**: 999dp 全圆角（`LouJiGlassPill`），用于顶栏按钮、计数胶囊、Dock 底栏。
+- **凹槽 / 分段控件**: 14dp 圆角底槽 + 11dp 选中块（`recessedFill` / `elevatedFill`）。
 - **输入框 / 主按钮**: 12dp 圆角，高度至少 52dp。
 - **状态印章**: 6dp 圆角 + 1.5dp 描边；不是胶囊，保留一点硬边。
 - **筛选 chip**: 8dp 圆角；选中时用安全琥珀，未选中用表面色 + outline。
@@ -279,10 +283,12 @@ components:
 
 ### Don't:
 - **Don't** 用纯色块或颜色单独表示「免爬 / 门有问题」。
-- **Don't** 在卡片上同时使用宽阴影和 1dp 描边。
-- **Don't** 把「未填」做成 48sp 的巨型标题；空值要降级显示。
+- **Don't** 在页面文件里硬编码 `Color.White` / `Color.Black` / `Color(0x...)`；一律经 `LocalLouJiGlassColors` 与 Material 语义色取值。
+- **Don't** 把「未填」做成 48sp 的巨型标题；空值要降级显示，且尾号与房号同时为空时合并为单行「房号 / 尾号未填」，不为空值各占一行。
 - **Don't** 在表单里加入第二个悬浮主按钮；保存固定在底部。
-- **Don't** 使用渐变文字、玻璃拟态、装饰性光晕或渐变背景。
+- **Don't** 对交互卡片、列表文字或地图 `MapView`/`TextureMapView` 使用 `Modifier.blur`；玻璃模糊只允许出现在 `LouJiGlassBackdrop` 底层非交互光斑且带 Android 12+ 守卫。
+- **Don't** 使用霓虹渐变、装饰性光晕或艳俗高饱和渐变；环境光斑透明度须在 0.06–0.10 之间。
+- **Don't** 改动 `SwipeableRecordCard` 的左滑 1/4 手势逻辑、阈值与 `swipe_delete_*` 标签。
 - **Don't** 用 emoji 代替图标；图标统一使用 Material core 或同笔画的自绘 vector。
 - **Don't** 把应用做成通用笔记卡片流；每张卡片都必须围绕「爬楼决策 + 楼层房号」组织。
 - **Don't** 把「备注」和「客户性格备注」合成一个字段；前者是楼栋/交付信息，后者是沟通特点。

@@ -8,18 +8,29 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +56,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -84,9 +96,12 @@ import com.quabtun.louji.ui.settings.SettingsScreen
 import com.quabtun.louji.ui.settings.SettingsViewModel
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.graphics.graphicsLayer
+import com.quabtun.louji.ui.theme.LocalLouJiGlassColors
+import com.quabtun.louji.ui.theme.LouJiGlassPill
 import com.quabtun.louji.ui.theme.LouJiTheme
 import com.quabtun.louji.ui.theme.LocalReducedMotion
 import com.quabtun.louji.ui.theme.LouJiMotion
+import com.quabtun.louji.ui.theme.pressScale
 import com.quabtun.louji.ui.update.UpdateSheet
 import com.quabtun.louji.ui.update.UpdateUiState
 import com.quabtun.louji.ui.update.UpdateViewModel
@@ -686,53 +701,118 @@ private fun LouJiRoot(
                 }
 
                 if (showBottomBar) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 0.dp,
+                    // macOS 悬浮磨砂玻璃 Dock：位于 weight(1f) 画布下方，不覆压 NavHost，
+                    // 保持既有页面底边距与 MapAdjustGeometry 完全不变。
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(LocalLouJiGlassColors.current.canvasBottom),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        data class Tab(
-                            val route: String,
-                            val label: String,
-                            val icon: Int,
-                        )
+                        LouJiGlassPill(
+                            modifier = Modifier
+                                .widthIn(max = 420.dp)
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
+                            shape = RoundedCornerShape(26.dp),
+                            elevated = true,
+                        ) {
+                            data class Tab(
+                                val route: String,
+                                val label: String,
+                                val icon: Int,
+                            )
 
-                        val tabs = listOf(
-                            Tab(ROUTE_LEDGER, "主页", R.drawable.ic_stairs),
-                            Tab(ROUTE_MAP, "地图", R.drawable.ic_pin),
-                            Tab(ROUTE_ME, "我的", R.drawable.ic_person),
-                        )
-                        tabs.forEach { tab ->
-                            NavigationBarItem(
-                                selected = currentRoute == tab.route,
-                                onClick = { switchTab(tab.route) },
-                                modifier = Modifier.testTag("tab_${tab.route}"),
-                                icon = {
+                            val tabs = listOf(
+                                Tab(ROUTE_LEDGER, "主页", R.drawable.ic_stairs),
+                                Tab(ROUTE_MAP, "地图", R.drawable.ic_pin),
+                                Tab(ROUTE_ME, "我的", R.drawable.ic_person),
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                tabs.forEach { tab ->
                                     val selectedNow = currentRoute == tab.route
                                     val iconScale by animateFloatAsState(
                                         targetValue = if (selectedNow && !reducedMotion) 1.08f else 1f,
                                         animationSpec = tween(LouJiMotion.FAST_MS),
                                         label = "tabIconScale",
                                     )
-                                    Icon(
-                                        painter = painterResource(tab.icon),
-                                        contentDescription = tab.label,
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .graphicsLayer {
-                                                scaleX = iconScale
-                                                scaleY = iconScale
-                                            },
+                                    val itemSource = remember { MutableInteractionSource() }
+                                    val activeFill by animateColorAsState(
+                                        targetValue = if (selectedNow) {
+                                            LocalLouJiGlassColors.current.dockActiveFill
+                                        } else {
+                                            Color.Transparent
+                                        },
+                                        animationSpec = tween(LouJiMotion.FAST_MS),
+                                        label = "dockActiveFill",
                                     )
-                                },
-                                label = { Text(tab.label) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                ),
-                            )
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(activeFill)
+                                            .then(
+                                                if (selectedNow) {
+                                                    Modifier.border(
+                                                        1.dp,
+                                                        LocalLouJiGlassColors.current.dockActiveBorder,
+                                                        RoundedCornerShape(20.dp),
+                                                    )
+                                                } else {
+                                                    Modifier
+                                                },
+                                            )
+                                            .pressScale(pressedScale = 0.96f, interactionSource = itemSource)
+                                            .testTag("tab_${tab.route}")
+                                            .clickable(
+                                                interactionSource = itemSource,
+                                                indication = null,
+                                            ) { switchTab(tab.route) }
+                                            .padding(vertical = 6.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(tab.icon),
+                                            contentDescription = tab.label,
+                                            tint = if (selectedNow) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .graphicsLayer {
+                                                    scaleX = iconScale
+                                                    scaleY = iconScale
+                                                },
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = tab.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selectedNow) {
+                                                FontWeight.SemiBold
+                                            } else {
+                                                FontWeight.Medium
+                                            },
+                                            color = if (selectedNow) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

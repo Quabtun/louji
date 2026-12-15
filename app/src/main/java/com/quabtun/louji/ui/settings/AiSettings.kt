@@ -31,10 +31,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -53,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -68,10 +69,15 @@ import com.quabtun.louji.data.ai.AiUrlValidator
 import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.ui.components.CompactSegmentedRow
 import com.quabtun.louji.ui.components.ConfirmDialog
-import com.quabtun.louji.ui.components.SectionHeader
+import com.quabtun.louji.ui.theme.LocalLouJiGlassColors
+import com.quabtun.louji.ui.theme.LouJiGlassHairline
+import com.quabtun.louji.ui.theme.LouJiSquircleIconBadge
 import com.quabtun.louji.ui.theme.LocalLouJiStatusColors
 
-/** Settings section for model configuration and one-shot AI ingestion. */
+/**
+ * Settings section rows for model configuration and one-shot AI ingestion.
+ * 仅输出内部行，由调用方 [SettingsScreen] 外层统一包一张分组玻璃卡，避免组 3 出现孤立单行卡。
+ */
 @Composable
 internal fun AiSettingsSection(
     config: AiLlmConfig,
@@ -79,72 +85,69 @@ internal fun AiSettingsSection(
     onOpenConfig: () -> Unit,
     onOpenIngest: () -> Unit,
 ) {
-    SectionHeader("AI 大模型与快速入库")
-    Spacer(Modifier.height(10.dp))
-    SettingsCard {
-        FunctionSwitchRow(
-            title = "启用 AI 大模型分析",
-            subtitle = "开启后赋能快速入库、建单识别与系统分享；外发文本强制本地脱敏，不传原图",
-            checked = config.enabled,
-            onChecked = onEnabledChange,
-            tag = "ai_enabled_switch",
-        )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        ListItem(
-            headlineContent = { Text("AI 大模型配置") },
-            supportingContent = {
-                Column {
-                    Text(
-                        text = buildString {
-                            append(config.provider.name)
-                            append(" · ")
-                            append(config.model.ifBlank { "尚未选择模型" })
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        AiKeyPill(configured = config.hasApiKey)
-                        if (config.apiKeyHint.isNotBlank()) {
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = config.apiKeyHint,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+    FunctionSwitchRow(
+        title = "启用 AI 大模型分析",
+        subtitle = "开启后赋能快速入库、建单识别与系统分享；外发文本强制本地脱敏，不传原图",
+        checked = config.enabled,
+        onChecked = onEnabledChange,
+        tag = "ai_enabled_switch",
+    )
+    LouJiGlassHairline(startIndent = 16.dp)
+    ListItem(
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        headlineContent = { Text("AI 大模型配置") },
+        supportingContent = {
+            Column {
+                Text(
+                    text = buildString {
+                        append(config.provider.name)
+                        append(" · ")
+                        append(config.model.ifBlank { "尚未选择模型" })
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AiKeyPill(configured = config.hasApiKey)
+                    if (config.apiKeyHint.isNotBlank()) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = config.apiKeyHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
-            },
-            leadingContent = {
-                Icon(
-                    painter = painterResource(R.drawable.ic_key),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-            trailingContent = {
-                Icon(
-                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-            modifier = Modifier
-                .testTag("settings_ai_config")
-                .clickable(onClick = onOpenConfig),
-        )
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        SettingsRow(
-            title = "AI 分析快速入库",
-            subtitle = "粘贴聊天/运单或选截图，本地脱敏后 AI 提取并去重入库，不传原图",
-            icon = R.drawable.ic_export,
-            modifier = Modifier.testTag("settings_ai_ingest"),
-            onClick = onOpenIngest,
-        )
-    }
+            }
+        },
+        leadingContent = {
+            LouJiSquircleIconBadge(
+                iconRes = R.drawable.ic_key,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                containerColor = LocalLouJiGlassColors.current.recessedFill,
+            )
+        },
+        trailingContent = {
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        modifier = Modifier
+            .testTag("settings_ai_config")
+            .clickable(onClick = onOpenConfig),
+    )
+    LouJiGlassHairline(startIndent = 56.dp)
+    SettingsRow(
+        title = "AI 分析快速入库",
+        subtitle = "粘贴聊天/运单或选截图，本地脱敏后 AI 提取并去重入库，不传原图",
+        icon = R.drawable.ic_export,
+        modifier = Modifier.testTag("settings_ai_ingest"),
+        onClick = onOpenIngest,
+    )
 }
 
 @Composable

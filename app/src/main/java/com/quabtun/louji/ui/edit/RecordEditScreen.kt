@@ -18,6 +18,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -68,6 +69,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -98,6 +100,10 @@ import com.quabtun.louji.ui.components.MediaTile
 import com.quabtun.louji.ui.components.PillTone
 import com.quabtun.louji.ui.components.SemanticPill
 import com.quabtun.louji.ui.components.TileSegmentedSelector
+import com.quabtun.louji.ui.theme.LocalLouJiGlassColors
+import com.quabtun.louji.ui.theme.LouJiGlassBackdrop
+import com.quabtun.louji.ui.theme.LouJiGlassCard
+import com.quabtun.louji.ui.theme.LouJiGlassPill
 import com.quabtun.louji.ui.theme.LocalLouJiStatusColors
 import com.quabtun.louji.ui.theme.LouJiLottieIcon
 import com.quabtun.louji.ui.theme.LouJiMotion
@@ -323,12 +329,12 @@ fun RecordEditScreen(
         return
     }
 
-    Box(Modifier.fillMaxSize()) {
+    LouJiGlassBackdrop {
     Scaffold(
         modifier = Modifier
             .testTag("record_edit")
             .semantics { testTagsAsResourceId = true },
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TopAppBar(
                 title = {
@@ -347,34 +353,40 @@ fun RecordEditScreen(
                 },
                 actions = {},
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
                 ),
             )
         },
         bottomBar = {
             Surface(
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                color = LocalLouJiGlassColors.current.elevatedFill,
             ) {
-                Box(modifier = Modifier.navigationBarsPadding().imePadding()) {
-                    Button(
-                        onClick = { viewModel.save(onSaved) },
-                        enabled = !ui.saving,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 12.dp)
-                            .height(52.dp)
-                            .pressScale(pressedScale = 0.97f)
-                            .testTag("save_record"),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        if (ui.saving) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                            )
-                        } else {
-                            Text("保存记录", fontWeight = FontWeight.SemiBold)
+                Column {
+                    // 仅顶部一条全宽 1dp 镜面高光分界线（去掉左右底三边多余白框）。
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = LocalLouJiGlassColors.current.rimTop,
+                    )
+                    Box(modifier = Modifier.navigationBarsPadding().imePadding()) {
+                        Button(
+                            onClick = { viewModel.save(onSaved) },
+                            enabled = !ui.saving,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 12.dp)
+                                .height(52.dp)
+                                .pressScale(pressedScale = 0.97f)
+                                .testTag("save_record"),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            if (ui.saving) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Text("保存记录", fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
                 }
@@ -433,18 +445,12 @@ fun RecordEditScreen(
                     enter = LouJiMotion.expandEnter(reducedMotion),
                     exit = LouJiMotion.collapseExit(reducedMotion),
                 ) {
-                    Surface(
+                    LouJiGlassCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 8.dp)
                             .testTag("ai_scan_status"),
-                        color = MaterialTheme.colorScheme.surface,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                        ),
+                        shape = RoundedCornerShape(14.dp),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1371,15 +1377,15 @@ private fun ToolTile(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    Surface(
-        onClick = onClick,
+    LouJiGlassPill(
         modifier = modifier
             .heightIn(min = 40.dp)
-            .pressScale(pressedScale = 0.97f),
-        enabled = enabled,
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            // 禁用（AI/OCR 忙碌）时明确降透明度，让用户感知不可点。
+            .alpha(if (enabled || loading) 1f else 0.48f)
+            .pressScale(enabled = enabled, pressedScale = 0.97f),
+        shape = RoundedCornerShape(12.dp),
+        elevated = false,
+        onClick = if (enabled) onClick else null,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1412,19 +1418,17 @@ private fun ToolTile(
 }
 
 @Composable
-private fun FormCard(title: String, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
-    Surface(
+private fun FormCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+    LouJiGlassCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(18.dp),
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier
-                        .size(width = 3.dp, height = 14.dp)
-                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp)),
+                        .size(6.dp)
+                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(3.dp)),
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(

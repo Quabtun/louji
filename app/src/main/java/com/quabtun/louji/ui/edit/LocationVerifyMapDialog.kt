@@ -6,7 +6,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -84,6 +83,8 @@ import com.quabtun.louji.ui.components.PillTone
 import com.quabtun.louji.ui.components.SemanticPill
 import com.quabtun.louji.ui.theme.LocalLouJiStatusColors
 import com.quabtun.louji.util.AddressGeocoder
+import com.quabtun.louji.ui.theme.LouJiGlassCard
+import com.quabtun.louji.ui.theme.LouJiGlassHairline
 import com.quabtun.louji.ui.theme.LocalReducedMotion
 import com.quabtun.louji.ui.theme.LouJiMotion
 import com.quabtun.louji.ui.theme.louJiShimmer
@@ -478,7 +479,7 @@ fun LocationVerifyMapDialog(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.52f))
+            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.44f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -487,16 +488,14 @@ fun LocationVerifyMapDialog(
             .semantics { testTagsAsResourceId = true },
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
+        LouJiGlassCard(
             modifier = Modifier
                 .align(Alignment.Center)
                 .fillMaxWidth(0.94f)
                 .fillMaxHeight(0.86f)
                 .clickable(enabled = false) {},
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(22.dp),
+            elevated = true,
         ) {
             Column(
                 modifier = Modifier
@@ -548,69 +547,78 @@ fun LocationVerifyMapDialog(
                             color = statusColors.info,
                             lifted = resolving || isMapDragging,
                         )
-                        // 右下角迷你圆钮
-                        Column(
+                        // 右下角迷你控件：复用 LouJiGlassCard（1dp 镜面渐变边 + 顶光晕 + 软阴影），
+                        // 与主地图页 MapGlassControlDock 语言一致；内层固定 40dp 宽避免 HorizontalDivider 撑满。
+                        LouJiGlassCard(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                .padding(10.dp)
+                                .width(40.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            elevated = true,
                         ) {
-                            MiniMapButton(
-                                iconRes = R.drawable.ic_locate,
-                                label = "回到当前定位",
-                                tag = "verify_map_locate",
-                                onClick = {
-                                    // 主动跳转：取消在途逆地理/寻址，解锁并清错，再移动相机刷新地址。
-                                    reverseJob?.cancel()
-                                    searchJob?.cancel()
-                                    locateJob?.cancel()
-                                    locateJob = scope.launch {
-                                        val current = runCatching {
-                                            LocationHelper.currentPlace(context.applicationContext)
-                                        }.getOrNull()
-                                        val coordinates = when (current) {
-                                            is LocationHelper.Result.Success ->
-                                                current.latitude to current.longitude
-                                            is LocationHelper.Result.CoordinatesOnly ->
-                                                current.latitude to current.longitude
-                                            else -> null
+                            Column(modifier = Modifier.width(40.dp)) {
+                                MiniMapButton(
+                                    iconRes = R.drawable.ic_locate,
+                                    label = "回到当前定位",
+                                    tag = "verify_map_locate",
+                                    onClick = {
+                                        // 主动跳转：取消在途逆地理/寻址，解锁并清错，再移动相机刷新地址。
+                                        reverseJob?.cancel()
+                                        searchJob?.cancel()
+                                        locateJob?.cancel()
+                                        locateJob = scope.launch {
+                                            val current = runCatchingNonCancellable {
+                                                LocationHelper.currentPlace(context.applicationContext)
+                                            }.getOrNull()
+                                            ensureActive()
+                                            val coordinates = when (current) {
+                                                is LocationHelper.Result.Success ->
+                                                    current.latitude to current.longitude
+                                                is LocationHelper.Result.CoordinatesOnly ->
+                                                    current.latitude to current.longitude
+                                                else -> null
+                                            }
+                                            ensureActive()
+                                            if (coordinates != null) {
+                                                manualLocked = false
+                                                errorText = null
+                                                applyCoordinates(coordinates.first, coordinates.second)
+                                                scheduleReverse(
+                                                    coordinates.first,
+                                                    coordinates.second,
+                                                    immediate = false,
+                                                )
+                                            } else {
+                                                errorText = "未能获取当前位置"
+                                            }
                                         }
-                                        if (coordinates != null) {
-                                            manualLocked = false
-                                            errorText = null
-                                            applyCoordinates(coordinates.first, coordinates.second)
-                                            scheduleReverse(
-                                                coordinates.first,
-                                                coordinates.second,
-                                                immediate = false,
-                                            )
-                                        } else {
-                                            errorText = "未能获取当前位置"
+                                    },
+                                )
+                                LouJiGlassHairline()
+                                MiniMapButton(
+                                    iconRes = 0,
+                                    label = "放大",
+                                    tag = "verify_map_zoom_in",
+                                    icon = Icons.Filled.Add,
+                                    onClick = {
+                                        runCatching {
+                                            mapView.map?.animateCamera(CameraUpdateFactory.zoomIn())
                                         }
-                                    }
-                                },
-                            )
-                            MiniMapButton(
-                                iconRes = 0,
-                                label = "放大",
-                                tag = "verify_map_zoom_in",
-                                icon = Icons.Filled.Add,
-                                onClick = {
-                                    runCatching {
-                                        mapView.map?.animateCamera(CameraUpdateFactory.zoomIn())
-                                    }
-                                },
-                            )
-                            MiniMapButton(
-                                iconRes = R.drawable.ic_zoom_out,
-                                label = "缩小",
-                                tag = "verify_map_zoom_out",
-                                onClick = {
-                                    runCatching {
-                                        mapView.map?.animateCamera(CameraUpdateFactory.zoomOut())
-                                    }
-                                },
-                            )
+                                    },
+                                )
+                                LouJiGlassHairline()
+                                MiniMapButton(
+                                    iconRes = R.drawable.ic_zoom_out,
+                                    label = "缩小",
+                                    tag = "verify_map_zoom_out",
+                                    onClick = {
+                                        runCatching {
+                                            mapView.map?.animateCamera(CameraUpdateFactory.zoomOut())
+                                        }
+                                    },
+                                )
+                            }
                         }
                     } else {
                         Box(Modifier.matchParentSize(), contentAlignment = Alignment.Center) {
@@ -879,12 +887,12 @@ private fun MiniMapButton(
 ) {
     Surface(
         onClick = onClick,
-        modifier = Modifier.size(36.dp).testTag(tag),
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+        modifier = Modifier.size(width = 40.dp, height = 38.dp).testTag(tag),
+        shape = RoundedCornerShape(0.dp),
+        color = androidx.compose.ui.graphics.Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-        shadowElevation = 3.dp,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
     ) {
         Box(contentAlignment = Alignment.Center) {
             if (icon != null) {

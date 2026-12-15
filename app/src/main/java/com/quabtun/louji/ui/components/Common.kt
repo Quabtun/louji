@@ -2,6 +2,7 @@ package com.quabtun.louji.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -68,12 +69,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.quabtun.louji.R
 import com.quabtun.louji.model.MediaType
 import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
+import com.quabtun.louji.ui.theme.LocalLouJiGlassColors
 import com.quabtun.louji.ui.theme.LocalLouJiStatusColors
 import com.quabtun.louji.ui.theme.LouJiLottieIcon
 import com.quabtun.louji.ui.theme.LouJiMotion
@@ -269,16 +272,28 @@ fun LouJiFilterChip(
     label: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val glass = LocalLouJiGlassColors.current
     FilterChip(
         selected = selected,
         onClick = onClick,
         label = label,
         modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            borderColor = glass.rimBottom,
+            selectedBorderColor = glass.dockActiveBorder,
+            borderWidth = 0.8.dp,
+            selectedBorderWidth = 1.dp,
+        ),
         colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            selectedTrailingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            containerColor = glass.surfaceFill,
+            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            selectedContainerColor = glass.dockActiveFill,
+            selectedLabelColor = MaterialTheme.colorScheme.primary,
+            selectedLeadingIconColor = MaterialTheme.colorScheme.primary,
+            selectedTrailingIconColor = MaterialTheme.colorScheme.primary,
         ),
     )
 }
@@ -344,27 +359,16 @@ fun SectionHeader(
     text: String,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(width = 4.dp, height = 16.dp)
-                    .background(
-                        MaterialTheme.colorScheme.primaryContainer,
-                        RoundedCornerShape(2.dp),
-                    ),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = text,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        HorizontalDivider(color = LocalLouJiStatusColors.current.rule)
-    }
+    // macOS 系统设置风格组头：无粗色条、无长横线，靠字重与字距分层。
+    Text(
+        text = text,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp, top = 4.dp, bottom = 6.dp),
+        style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.4.sp),
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable
@@ -732,7 +736,7 @@ fun <T> TileSegmentedSelector(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant, shape)
+            .background(LocalLouJiGlassColors.current.recessedFill, shape)
             .padding(4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -749,7 +753,7 @@ fun <T> TileSegmentedSelector(
                     // 选中态颜色平滑过渡（120ms，零硬编码色值）。
                     val container by animateColorAsState(
                         targetValue = if (isSelected) {
-                            selectedContainerColor ?: MaterialTheme.colorScheme.surface
+                            selectedContainerColor ?: LocalLouJiGlassColors.current.elevatedFill
                         } else {
                             Color.Transparent
                         },
@@ -910,7 +914,7 @@ private fun <T> CompactSegmentedOptions(
     Row(
         modifier = modifier
             .background(
-                MaterialTheme.colorScheme.surfaceVariant,
+                LocalLouJiGlassColors.current.recessedFill,
                 RoundedCornerShape(10.dp),
             )
             .padding(3.dp)
@@ -922,7 +926,7 @@ private fun <T> CompactSegmentedOptions(
             // 选中态颜色平滑过渡（120ms，零硬编码色值）。
             val container by animateColorAsState(
                 targetValue = if (isSelected) {
-                    selectedContainerColor ?: MaterialTheme.colorScheme.surface
+                    selectedContainerColor ?: LocalLouJiGlassColors.current.elevatedFill
                 } else {
                     Color.Transparent
                 },
@@ -1202,7 +1206,12 @@ fun TrustListSegmentedSwitcher(
         modifier = modifier
             .fillMaxWidth()
             .background(
-                MaterialTheme.colorScheme.surfaceVariant,
+                LocalLouJiGlassColors.current.recessedFill,
+                RoundedCornerShape(14.dp),
+            )
+            .border(
+                0.5.dp,
+                LocalLouJiGlassColors.current.rimBottom,
                 RoundedCornerShape(14.dp),
             )
             .padding(4.dp)
@@ -1238,19 +1247,18 @@ private fun TrustListSwitcherOption(
     modifier: Modifier = Modifier,
 ) {
     val status = LocalLouJiStatusColors.current
+    val glass = LocalLouJiGlassColors.current
     val haptics = LocalHapticFeedback.current
     val whitelisted = trustList == TrustList.WHITELIST
-    val container = if (whitelisted) status.noStairContainer else status.dangerContainer
-    val content = if (whitelisted) status.onNoStairContainer else status.onDangerContainer
     val accent = if (whitelisted) status.noStair else status.danger
-    // 选中态颜色平滑过渡（120ms）。
+    // 选中态：macOS 亮面玻璃滑块（浅色近纯白、深色抬升石板）+ 细语义边框。
     val animatedContainer by animateColorAsState(
-        targetValue = if (selected) container else Color.Transparent,
+        targetValue = if (selected) glass.elevatedFill else Color.Transparent,
         animationSpec = tween(LouJiMotion.FAST_MS),
         label = "trustContainer",
     )
     val animatedContent by animateColorAsState(
-        targetValue = if (selected) content else MaterialTheme.colorScheme.onSurfaceVariant,
+        targetValue = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
         animationSpec = tween(LouJiMotion.FAST_MS),
         label = "trustContent",
     )
@@ -1272,18 +1280,27 @@ private fun TrustListSwitcherOption(
             ),
         color = animatedContainer,
         contentColor = animatedContent,
-        shape = RoundedCornerShape(10.dp),
-        border = if (selected) BorderStroke(1.5.dp, accent) else null,
+        shape = RoundedCornerShape(11.dp),
+        tonalElevation = 0.dp,
+        shadowElevation = if (selected) 2.dp else 0.dp,
+        border = if (selected) {
+            BorderStroke(
+                1.dp,
+                accent.copy(alpha = if (whitelisted) 0.42f else 0.48f),
+            )
+        } else {
+            null
+        },
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
             )
             Spacer(Modifier.width(6.dp))

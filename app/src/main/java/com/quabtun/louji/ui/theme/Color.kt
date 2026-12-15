@@ -6,7 +6,8 @@ import androidx.compose.ui.graphics.Color
 // and five strict semantic accents.
 
 // --- Light ---
-val LightBackground = Color(0xFFF4F6F9)
+// 通透冷珠光灰：微加深后浅色磨砂白玻璃卡与 1dp 顶光边能清晰浮现（macOS 玻璃化基座）。
+val LightBackground = Color(0xFFEEF2F8)
 val LightSurface = Color(0xFFFFFFFF)
 val LightSurfaceVariant = Color(0xFFEDF1F7)
 val LightOnSurface = Color(0xFF0F172A)

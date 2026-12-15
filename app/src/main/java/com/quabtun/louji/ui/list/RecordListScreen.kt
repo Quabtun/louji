@@ -78,7 +78,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -163,7 +162,12 @@ import com.quabtun.louji.ui.components.StatusStamp
 import com.quabtun.louji.ui.components.TileSegmentedSelector
 import com.quabtun.louji.ui.components.TrustListBadge
 import com.quabtun.louji.ui.components.TrustListSegmentedSwitcher
+import com.quabtun.louji.ui.theme.LocalLouJiGlassColors
 import com.quabtun.louji.ui.theme.LocalLouJiStatusColors
+import com.quabtun.louji.ui.theme.LouJiGlassBackdrop
+import com.quabtun.louji.ui.theme.LouJiGlassCard
+import com.quabtun.louji.ui.theme.LouJiGlassHairline
+import com.quabtun.louji.ui.theme.LouJiGlassPill
 import com.quabtun.louji.ui.theme.LocalReducedMotion
 import com.quabtun.louji.ui.theme.LouJiMotion
 import com.quabtun.louji.ui.theme.TabularNumbers
@@ -279,10 +283,10 @@ fun RecordListScreen(
         openSwipeRecordId = null
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    LouJiGlassBackdrop {
         Scaffold(
             modifier = Modifier.semantics { testTagsAsResourceId = true },
-            containerColor = MaterialTheme.colorScheme.background,
+            containerColor = Color.Transparent,
             snackbarHost = {
                 SnackbarHost(
                     hostState = snackbarHostState,
@@ -292,7 +296,7 @@ fun RecordListScreen(
             topBar = {
                 // A self-sizing header instead of TopAppBar: at 2.0× font the fixed 64dp bar
                 // clipped the brand subtitle and collided with the action button.
-                Surface(color = MaterialTheme.colorScheme.background) {
+                Surface(color = Color.Transparent) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -380,18 +384,24 @@ fun RecordListScreen(
                                     },
                                     modifier = Modifier.testTag("toggle_search"),
                                 ) {
-                                    Icon(
-                                        imageVector = if (searchVisible) {
-                                            Icons.Filled.Close
-                                        } else {
-                                            Icons.Filled.Search
-                                        },
-                                        contentDescription = if (searchVisible) {
-                                            "收起搜索"
-                                        } else {
-                                            "展开搜索"
-                                        },
-                                    )
+                                    LouJiGlassPill(
+                                        modifier = Modifier.size(38.dp),
+                                        elevated = false,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (searchVisible) {
+                                                Icons.Filled.Close
+                                            } else {
+                                                Icons.Filled.Search
+                                            },
+                                            contentDescription = if (searchVisible) {
+                                                "收起搜索"
+                                            } else {
+                                                "展开搜索"
+                                            },
+                                            modifier = Modifier.align(Alignment.Center).size(20.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -465,14 +475,23 @@ fun RecordListScreen(
                                                 modifier = Modifier.testTag("trust_switcher"),
                                             )
                                         }
-                                        IconButton(
-                                            onClick = { headerManuallyCollapsed = true },
-                                            modifier = Modifier.testTag("collapse_trust_header"),
+                                        Box(
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("collapse_trust_header")
+                                                .clickable { headerManuallyCollapsed = true },
+                                            contentAlignment = Alignment.Center,
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.KeyboardArrowUp,
-                                                contentDescription = "收起名单",
-                                            )
+                                            LouJiGlassPill(
+                                                modifier = Modifier.size(32.dp),
+                                                elevated = false,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.KeyboardArrowUp,
+                                                    contentDescription = "收起名单",
+                                                    modifier = Modifier.align(Alignment.Center).size(18.dp),
+                                                )
+                                            }
                                         }
                                     }
                                     ChipRow(
@@ -673,16 +692,28 @@ fun RecordListScreen(
                         },
                         modifier = Modifier.align(Alignment.BottomEnd),
                     ) {
-                        FloatingActionButton(
+                        Surface(
                             onClick = { onCreate(trustList) },
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier
-                                .padding(end = 20.dp, bottom = 20.dp)
+                                .padding(end = 20.dp, bottom = 14.dp)
                                 .pressScale(pressedScale = 0.94f)
                                 .testTag("create_record"),
+                            shape = androidx.compose.foundation.shape.CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            tonalElevation = 0.dp,
+                            shadowElevation = 8.dp,
+                            border = BorderStroke(
+                                1.dp,
+                                LocalLouJiGlassColors.current.rimTop,
+                            ),
                         ) {
-                            Icon(Icons.Filled.Add, contentDescription = "记一单")
+                            Box(
+                                modifier = Modifier.size(56.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = "记一单")
+                            }
                         }
                     }
                 }
@@ -864,6 +895,11 @@ private fun SearchField(
     focusManager: FocusManagerAlias,
     onPasteSearch: () -> Unit,
 ) {
+    LouJiGlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        elevated = true,
+    ) {
     OutlinedTextField(
         value = query,
         onValueChange = onQueryChange,
@@ -899,7 +935,14 @@ private fun SearchField(
         textStyle = MaterialTheme.typography.bodyLarge,
         keyboardOptions = KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = Color.Transparent,
+            unfocusedBorderColor = Color.Transparent,
+            focusedContainerColor = Color.Transparent,
+            unfocusedContainerColor = Color.Transparent,
+        ),
     )
+    }
 }
 
 private typealias FocusManagerAlias = androidx.compose.ui.focus.FocusManager
@@ -914,7 +957,7 @@ private fun ChipRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // 精简模式只留最常用的决策过滤；「会下楼」「雷区」属于进阶用法。
@@ -942,10 +985,11 @@ private fun ChipRow(
             label = {
                 Text(
                     if (activeConditionCount > 0) {
-                        "筛选·排序 ${activeConditionCount}"
+                        "筛选 ${activeConditionCount}"
                     } else {
-                        "筛选·排序"
+                        "筛选"
                     },
+                    maxLines = 1,
                 )
             },
             modifier = Modifier.testTag("filter_sheet"),
@@ -966,7 +1010,7 @@ private fun CollapsedTrustHeader(
     val count = if (whitelisted) whitelistCount else blacklistCount
     Surface(
         modifier = Modifier.fillMaxWidth().testTag("collapsed_trust_header"),
-        color = MaterialTheme.colorScheme.background,
+        color = LocalLouJiGlassColors.current.elevatedFill,
     ) {
         Column {
             Row(
@@ -1014,7 +1058,7 @@ private fun CollapsedTrustHeader(
                     Text("展开", style = MaterialTheme.typography.labelLarge)
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            LouJiGlassHairline()
         }
     }
 }
@@ -1023,11 +1067,10 @@ private fun CollapsedTrustHeader(
 private fun RadarCard(hit: RecordListViewModel.RadarHit) {
     val status = LocalLouJiStatusColors.current
     val customer = hit.customer
-    Surface(
+    LouJiGlassCard(
         modifier = Modifier.fillMaxWidth().testTag("radar_card"),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, status.info.copy(alpha = 0.35f)),
+        borderAccent = status.info.copy(alpha = 0.35f),
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1378,19 +1421,15 @@ private fun RecordCard(
     val status = LocalLouJiStatusColors.current
     val preview = remember(item.attachments) { item.cardMediaPreview() }
     var showPurgeDialog by remember { mutableStateOf(false) }
-    Surface(
+    LouJiGlassCard(
         onClick = onOpen,
         modifier = Modifier.fillMaxWidth().testTag("record_card_${record.id}"),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            1.dp,
-            if (record.trustList == TrustList.BLACKLIST) {
-                status.danger.copy(alpha = 0.35f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            },
-        ),
+        shape = RoundedCornerShape(18.dp),
+        borderAccent = if (record.trustList == TrustList.BLACKLIST) {
+            status.danger.copy(alpha = 0.42f)
+        } else {
+            null
+        },
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -1409,24 +1448,39 @@ private fun RecordCard(
 
                     Spacer(Modifier.height(8.dp))
                     HighlightedLocationBadge(location = record.location)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = recordSearchSubtitle(item),
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFeatureSettings = TabularNumbers.fontFeatureSettings,
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    val identityBlank = record.phoneTail.isBlank() && record.roomNo.isBlank()
+                    if (identityBlank) {
+                        // 尾号与房号都未填时合并为单行轻柔次级文字，消除双行「未填」空洞。
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "房号 / 尾号未填",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFeatureSettings = TabularNumbers.fontFeatureSettings,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = recordSearchSubtitle(item),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFeatureSettings = TabularNumbers.fontFeatureSettings,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
 
-                    Spacer(Modifier.height(8.dp))
-                    HighlightedFloorRoomRow(
-                        floor = record.floor,
-                        roomNo = record.roomNo,
-                        noStairs = record.noStairs,
-                        showFloor = false,
-                    )
+                        Spacer(Modifier.height(8.dp))
+                        HighlightedFloorRoomRow(
+                            floor = record.floor,
+                            roomNo = record.roomNo,
+                            noStairs = record.noStairs,
+                            showFloor = false,
+                        )
+                    }
 
                     val pills = buildList {
                         val doorComeDown = record.doorIntact == DoorStatus.INTACT &&
@@ -1487,7 +1541,9 @@ private fun RecordCard(
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
+            LouJiGlassHairline()
+            Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (item.attachments.isNotEmpty()) {
                     Icon(

@@ -94,6 +94,7 @@ fun LouJiTheme(
     }
     val colorScheme = if (darkTheme) DarkScheme else LightScheme
     val statusColors = if (darkTheme) DarkStatusColors else LightStatusColors
+    val glassColors = if (darkTheme) DarkGlassColors else LightGlassColors
     val view = LocalView.current
     // 系统「移除动画」门禁：编辑器预览不降级。
     val reducedMotion = if (view.isInEditMode) false else isSystemReducedMotion(view.context)
@@ -110,6 +111,7 @@ fun LouJiTheme(
     CompositionLocalProvider(
         LocalLouJiStatusColors provides statusColors,
         LocalReducedMotion provides reducedMotion,
+        LocalLouJiGlassColors provides glassColors,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
