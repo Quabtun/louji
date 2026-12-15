@@ -4,7 +4,13 @@ import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import com.airbnb.lottie.compose.LottieConstants
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -93,6 +99,11 @@ import com.quabtun.louji.ui.components.PillTone
 import com.quabtun.louji.ui.components.SemanticPill
 import com.quabtun.louji.ui.components.TileSegmentedSelector
 import com.quabtun.louji.ui.theme.LocalLouJiStatusColors
+import com.quabtun.louji.ui.theme.LouJiLottieIcon
+import com.quabtun.louji.ui.theme.LouJiMotion
+import com.quabtun.louji.ui.theme.LocalReducedMotion
+import com.quabtun.louji.ui.theme.louJiShimmer
+import com.quabtun.louji.ui.theme.pressScale
 import com.quabtun.louji.util.BuildingCategory
 import com.quabtun.louji.util.BuildingCategoryClassifier
 import com.quabtun.louji.util.ClipboardOrderParser
@@ -128,6 +139,7 @@ fun RecordEditScreen(
     val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val reducedMotion = LocalReducedMotion.current
 
     var showDiscardDialog by remember { mutableStateOf(false) }
     var showMediaSheet by remember { mutableStateOf(false) }
@@ -352,6 +364,7 @@ fun RecordEditScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp, vertical = 12.dp)
                             .height(52.dp)
+                            .pressScale(pressedScale = 0.97f)
                             .testTag("save_record"),
                         shape = RoundedCornerShape(12.dp),
                     ) {
@@ -414,6 +427,70 @@ fun RecordEditScreen(
                     )
                 }
 
+                // AI / OCR 解析态内联提示卡：非阻塞展示扫描动效与骨架字段，完成后自然收起。
+                AnimatedVisibility(
+                    visible = aiToolBusy,
+                    enter = LouJiMotion.expandEnter(reducedMotion),
+                    exit = LouJiMotion.collapseExit(reducedMotion),
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .testTag("ai_scan_status"),
+                        color = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            LouJiLottieIcon(
+                                rawRes = R.raw.lottie_ai_scan,
+                                tintColor = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(24.dp),
+                                iterations = LottieConstants.IterateForever,
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = if (ui.aiAnalyzing) {
+                                        "AI 正在解析订单…"
+                                    } else {
+                                        "正在识别截图文字…"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.82f)
+                                        .height(11.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .louJiShimmer(active = true),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.58f)
+                                        .height(11.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .louJiShimmer(active = true),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (ui.recognizedFields.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
                     RecognitionSummary(fields = ui.recognizedFields, draft = ui.draft)
@@ -472,34 +549,69 @@ fun RecordEditScreen(
                         },
                     )
                     // 按位置文字匹配地图坐标的状态提示。
-                    if (ui.resolvingLocation) {
-                        Spacer(Modifier.height(6.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                strokeWidth = 2.dp,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "正在根据地址匹配地图位置…",
+                    AnimatedContent(
+                        targetState = when {
+                            ui.resolvingLocation -> LocationStatus.RESOLVING
+                            ui.locationCoordinateMatched -> LocationStatus.MATCHED
+                            ui.draft.location.isNotBlank() -> LocationStatus.UNMATCHED
+                            else -> LocationStatus.EMPTY
+                        },
+                        transitionSpec = {
+                            if (reducedMotion) {
+                                (fadeIn(tween(80)) togetherWith fadeOut(tween(60)))
+                            } else {
+                                (fadeIn(tween(LouJiMotion.FAST_MS)) togetherWith fadeOut(
+                                    tween(LouJiMotion.FAST_MS),
+                                ))
+                            }
+                        },
+                        label = "locationStatus",
+                    ) { status ->
+                        when (status) {
+                            LocationStatus.EMPTY -> Box(Modifier)
+                            LocationStatus.RESOLVING -> Row(
+                                modifier = Modifier.padding(top = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(120.dp)
+                                        .height(12.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .louJiShimmer(active = true),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "正在根据地址匹配地图位置…",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            LocationStatus.MATCHED -> Row(
+                                modifier = Modifier.padding(top = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                LouJiLottieIcon(
+                                    rawRes = R.raw.lottie_pin_confirm,
+                                    tintColor = LocalLouJiStatusColors.current.noStair,
+                                    modifier = Modifier.size(18.dp),
+                                    iterations = 1,
+                                )
+                                Text(
+                                    text = "已按地址匹配地图位置",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LocalLouJiStatusColors.current.noStair,
+                                )
+                            }
+                            LocationStatus.UNMATCHED -> Text(
+                                modifier = Modifier.padding(top = 6.dp),
+                                text = "暂未自动匹配到坐标，可点击右侧图标重试或在地图拖动选点",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                    } else if (ui.locationCoordinateMatched) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "已按地址匹配地图位置",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = LocalLouJiStatusColors.current.noStair,
-                        )
-                    } else if (ui.draft.location.isNotBlank()) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "暂未自动匹配到坐标，可点击右侧图标重试或在地图拖动选点",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                     if (recentLocations.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
@@ -571,7 +683,11 @@ fun RecordEditScreen(
                     }
                 }
 
-                AnimatedVisibility(visible = showClimbAndDoorCard) {
+                AnimatedVisibility(
+                    visible = showClimbAndDoorCard,
+                    enter = LouJiMotion.expandEnter(reducedMotion),
+                    exit = LouJiMotion.collapseExit(reducedMotion),
+                ) {
                     Column {
                         Spacer(Modifier.height(16.dp))
                         // ---- Card 2: climb decision + door state (only for walk-ups) ----
@@ -602,7 +718,11 @@ fun RecordEditScreen(
                                 testTagPrefix = "decision_tile",
                             )
                             // 选「免爬」时隐藏门状态与开门情况（VM 会同时清空未保存的门状态）。
-                            AnimatedVisibility(visible = ui.draft.noStairs != TriState.YES) {
+                            AnimatedVisibility(
+                                visible = ui.draft.noStairs != TriState.YES,
+                                enter = LouJiMotion.expandEnter(reducedMotion),
+                                exit = LouJiMotion.collapseExit(reducedMotion),
+                            ) {
                                 Column {
                                     Spacer(Modifier.height(8.dp))
                                     Surface(
@@ -649,6 +769,8 @@ fun RecordEditScreen(
                                     )
                                     AnimatedVisibility(
                                         visible = ui.draft.doorIntact == DoorStatus.INTACT,
+                                        enter = LouJiMotion.expandEnter(reducedMotion),
+                                        exit = LouJiMotion.collapseExit(reducedMotion),
                                     ) {
                                         Column {
                                             HorizontalDivider(
@@ -1251,7 +1373,9 @@ private fun ToolTile(
 ) {
     Surface(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 40.dp),
+        modifier = modifier
+            .heightIn(min = 40.dp)
+            .pressScale(pressedScale = 0.97f),
         enabled = enabled,
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -1531,3 +1655,7 @@ private fun DoorOpenOptionChip(
         }
     }
 }
+
+
+/** 位置匹配三态（AnimatedContent 驱动）：解析中 / 已匹配 / 未匹配。 */
+private enum class LocationStatus { EMPTY, RESOLVING, MATCHED, UNMATCHED }

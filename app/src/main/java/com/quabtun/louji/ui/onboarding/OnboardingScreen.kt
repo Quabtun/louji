@@ -26,10 +26,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import com.quabtun.louji.ui.theme.LocalReducedMotion
+import com.quabtun.louji.ui.theme.pressScale
+import kotlinx.coroutines.delay
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -47,10 +58,25 @@ fun OnboardingScreen(onStart: () -> Unit) {
         color = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground,
     ) {
+        val reducedMotion = LocalReducedMotion.current
+        // 首屏一次性轻量淡入（240ms）；减弱动画时直接可见，零动画。
+        var contentVisible by remember { mutableStateOf(reducedMotion) }
+        LaunchedEffect(Unit) {
+            if (!reducedMotion) {
+                delay(16)
+                contentVisible = true
+            }
+        }
+        val contentAlpha by animateFloatAsState(
+            targetValue = if (contentVisible) 1f else 0f,
+            animationSpec = tween(240),
+            label = "onboardingFadeIn",
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                .graphicsLayer { alpha = contentAlpha }
                 .testTag("onboarding_screen"),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -116,6 +142,7 @@ fun OnboardingScreen(onStart: () -> Unit) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
+                    .pressScale(pressedScale = 0.97f)
                     .testTag("onboarding_start"),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(

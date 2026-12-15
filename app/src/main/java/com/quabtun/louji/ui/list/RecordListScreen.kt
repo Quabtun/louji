@@ -15,11 +15,15 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -160,7 +164,11 @@ import com.quabtun.louji.ui.components.TileSegmentedSelector
 import com.quabtun.louji.ui.components.TrustListBadge
 import com.quabtun.louji.ui.components.TrustListSegmentedSwitcher
 import com.quabtun.louji.ui.theme.LocalLouJiStatusColors
+import com.quabtun.louji.ui.theme.LocalReducedMotion
+import com.quabtun.louji.ui.theme.LouJiMotion
 import com.quabtun.louji.ui.theme.TabularNumbers
+import com.quabtun.louji.ui.theme.louJiShimmer
+import com.quabtun.louji.ui.theme.pressScale
 import com.quabtun.louji.util.formatDateTime
 import com.quabtun.louji.util.formatFriendlyTime
 import com.quabtun.louji.util.recordSearchSubtitle
@@ -170,7 +178,12 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
+@OptIn(
+    ExperimentalMaterial3Api::class,
+    ExperimentalComposeUiApi::class,
+    ExperimentalLayoutApi::class,
+    ExperimentalFoundationApi::class,
+)
 @Composable
 fun RecordListScreen(
     viewModel: RecordListViewModel,
@@ -201,6 +214,7 @@ fun RecordListScreen(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val reducedMotion = LocalReducedMotion.current
     val searchFocus = remember { FocusRequester() }
     val listState = rememberLazyListState()
     var zoomedImage by remember { mutableStateOf<String?>(null) }
@@ -396,8 +410,8 @@ fun RecordListScreen(
                         if (!showTrash) {
                             AnimatedVisibility(
                                 visible = searchVisible,
-                                enter = expandVertically() + fadeIn(),
-                                exit = shrinkVertically() + fadeOut(),
+                                enter = LouJiMotion.expandEnter(reducedMotion),
+                                exit = LouJiMotion.collapseExit(reducedMotion),
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -554,6 +568,15 @@ fun RecordListScreen(
                                     key = recordsPaged.itemKey { it.record.id },
                                 ) { index ->
                                     val item = recordsPaged[index] ?: return@items
+                                    Box(
+                                        modifier = Modifier.animateItemPlacement(
+                                            animationSpec = if (reducedMotion) {
+                                                snap()
+                                            } else {
+                                                tween(LouJiMotion.NORMAL_MS)
+                                            },
+                                        ),
+                                    ) {
                                     SwipeableRecordCard(
                                         item = item,
                                         isSwipeOpen = openSwipeRecordId == item.record.id,
@@ -574,6 +597,7 @@ fun RecordListScreen(
                                         },
                                         onPurge = { viewModel.purgeOne(item.record.id) },
                                     )
+                                    }
                                 }
                             }
                         } else if (fallbackRecords.isEmpty() && isLoading) {
@@ -600,6 +624,15 @@ fun RecordListScreen(
                             }
                         } else {
                             items(fallbackRecords, key = { it.record.id }) { item ->
+                                Box(
+                                    modifier = Modifier.animateItemPlacement(
+                                        animationSpec = if (reducedMotion) {
+                                            snap()
+                                        } else {
+                                            tween(LouJiMotion.NORMAL_MS)
+                                        },
+                                    ),
+                                ) {
                                 SwipeableRecordCard(
                                     item = item,
                                     isSwipeOpen = openSwipeRecordId == item.record.id,
@@ -620,19 +653,33 @@ fun RecordListScreen(
                                     },
                                     onPurge = { viewModel.purgeOne(item.record.id) },
                                 )
+                                }
                             }
                         }
                     }
                     }
 
-                    if (!showTrash) {
+                    AnimatedVisibility(
+                        visible = !showTrash,
+                        enter = if (reducedMotion) {
+                            fadeIn(tween(80))
+                        } else {
+                            scaleIn(tween(LouJiMotion.FAST_MS)) + fadeIn(tween(LouJiMotion.FAST_MS))
+                        },
+                        exit = if (reducedMotion) {
+                            fadeOut(tween(60))
+                        } else {
+                            scaleOut(tween(LouJiMotion.FAST_MS)) + fadeOut(tween(LouJiMotion.FAST_MS))
+                        },
+                        modifier = Modifier.align(Alignment.BottomEnd),
+                    ) {
                         FloatingActionButton(
                             onClick = { onCreate(trustList) },
                             containerColor = MaterialTheme.colorScheme.primaryContainer,
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
                                 .padding(end = 20.dp, bottom = 20.dp)
+                                .pressScale(pressedScale = 0.94f)
                                 .testTag("create_record"),
                         ) {
                             Icon(Icons.Filled.Add, contentDescription = "记一单")
@@ -701,10 +748,62 @@ private fun readClipboard(context: Context): String = runCatching {
 
 @Composable
 private fun LoadingBlock() {
-    Box(
-        modifier = Modifier.fillMaxWidth().height(180.dp),
-        contentAlignment = Alignment.Center,
-    ) { CircularProgressIndicator() }
+    // 首屏骨架卡：贴合 RecordCard 轮廓，减弱动画时静止为柔和占位（louJiShimmer 内部已降级）。
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        repeat(3) {
+            // 卡片底色与真实 RecordCard 一致（surface）；骨架色块用 surfaceVariant，
+            // Shimmer 用 SrcAtop 只在这些已绘制色块上扫光，不污染卡片留白。
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(96.dp)
+                    .clip(RoundedCornerShape(14.dp)),
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                ),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp)
+                        .louJiShimmer(active = true),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.55f)
+                                .height(14.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.35f)
+                                .height(12.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -720,11 +819,13 @@ private fun EmptyBlock(
         EmptyState(
             title = "回收站是空的",
             body = "删除的记录会在这里保留 7 天，之后自动彻底删除。",
+            lottieRes = R.raw.lottie_empty_ledger,
         )
     } else {
         val whitelisted = trustList == TrustList.WHITELIST
         val noFilters = query.isBlank() && filter == RecordFilter.ALL
         ModernEmptyState(
+            lottieRes = R.raw.lottie_empty_ledger,
             title = when {
                 !noFilters -> "没有匹配的记录"
                 whitelisted -> "白名单还没有记录"

@@ -3,11 +3,14 @@
 package com.quabtun.louji.ui.edit
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -52,6 +56,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -78,6 +84,9 @@ import com.quabtun.louji.ui.components.PillTone
 import com.quabtun.louji.ui.components.SemanticPill
 import com.quabtun.louji.ui.theme.LocalLouJiStatusColors
 import com.quabtun.louji.util.AddressGeocoder
+import com.quabtun.louji.ui.theme.LocalReducedMotion
+import com.quabtun.louji.ui.theme.LouJiMotion
+import com.quabtun.louji.ui.theme.louJiShimmer
 import com.quabtun.louji.util.LocationHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -140,6 +149,8 @@ fun LocationVerifyMapDialog(
     /** 初始打开时的定位任务：搜索时必须取消，避免慢返回的初始化反抢相机。 */
     var initJob by remember { mutableStateOf<Job?>(null) }
     var reverseSeq by remember { mutableStateOf(0L) }
+    /** 地图是否处于真实拖动中（用于准星轻抬；ACTION_UP/CANCEL 立即复位，绝不永久悬空）。 */
+    var isMapDragging by remember { mutableStateOf(false) }
     var dragDownX by remember { mutableStateOf(0f) }
     var dragDownY by remember { mutableStateOf(0f) }
     val touchSlop = remember(context) {
@@ -438,12 +449,16 @@ fun LocationVerifyMapDialog(
                     dragDownY = event.y
                 }
                 android.view.MotionEvent.ACTION_MOVE -> {
-                    if (manualLocked) {
-                        val dx = event.x - dragDownX
-                        val dy = event.y - dragDownY
-                        if (dx * dx + dy * dy > touchSlop * touchSlop) manualLocked = false
+                    val dx = event.x - dragDownX
+                    val dy = event.y - dragDownY
+                    if (dx * dx + dy * dy > touchSlop * touchSlop) {
+                        isMapDragging = true
+                        if (manualLocked) manualLocked = false
                     }
                 }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL,
+                -> isMapDragging = false
             }
         }
     }
@@ -529,7 +544,10 @@ fun LocationVerifyMapDialog(
                             factory = { mapView },
                             modifier = Modifier.matchParentSize(),
                         )
-                        CenterCrosshair(color = statusColors.info)
+                        CenterCrosshair(
+                            color = statusColors.info,
+                            lifted = resolving || isMapDragging,
+                        )
                         // 右下角迷你圆钮
                         Column(
                             modifier = Modifier
@@ -625,7 +643,11 @@ fun LocationVerifyMapDialog(
                         contentPadding = PaddingValues(horizontal = 8.dp),
                     ) { Text(if (panelCollapsed) "展开面板" else "缩小面板") }
                 }
-                if (!panelCollapsed) {
+                AnimatedVisibility(
+                    visible = !panelCollapsed,
+                    enter = LouJiMotion.expandEnter(LocalReducedMotion.current),
+                    exit = LouJiMotion.collapseExit(LocalReducedMotion.current),
+                ) {
                     // 面板限高 + 内部滚动：保证地图区至少留出可拖动高度，软键盘弹起也不裁切输入与按钮。
                     Column(
                         modifier = Modifier
@@ -735,17 +757,25 @@ fun LocationVerifyMapDialog(
                             ) { Text("采用此地址", style = MaterialTheme.typography.labelSmall) }
                         }
                     }
-                    Text(
-                        text = when {
-                            resolving -> "正在识别该位置…"
-                            primaryAddress.isNotBlank() -> primaryAddress
-                            else -> "未识别到具体门牌"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (resolving) {
+                        // 解析中：柔和骨架条替代静态文字抖动。
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.7f)
+                                .height(14.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .louJiShimmer(active = true),
+                        )
+                    } else {
+                        Text(
+                            text = primaryAddress.ifBlank { "未识别到具体门牌" },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -790,30 +820,53 @@ fun LocationVerifyMapDialog(
     }
 }
 
-/** 地图几何中心准星（2D 下与相机中心 0 像素偏差）。 */
-@Composable
-private fun CenterCrosshair(color: androidx.compose.ui.graphics.Color) {
-    // fillMaxSize 才能让 Alignment.Center 落在地图几何中心（否则会缩成 40dp 贴在顶部）。
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        androidx.compose.foundation.Canvas(modifier = Modifier.size(40.dp)) {
-            val cx = size.width / 2
-            val cy = size.height / 2
-            drawCircle(color = color, radius = 5.dp.toPx(), center = androidx.compose.ui.geometry.Offset(cx, cy))
-            drawCircle(
-                color = color.copy(alpha = 0.35f),
-                radius = 13.dp.toPx(),
-                center = androidx.compose.ui.geometry.Offset(cx, cy),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx()),
+    /**
+     * 地图几何中心准星（2D 下与相机中心 0 像素偏差）。
+     * 解析中/拖动时准星轻抬 5dp 提示"拾取中"，但**锚点小圆点固定在精确几何中心像素**，
+     * 保证坐标指向零偏差；减弱动画时不位移。
+     */
+    @Composable
+    private fun CenterCrosshair(
+        color: androidx.compose.ui.graphics.Color,
+        lifted: Boolean,
+    ) {
+        val reducedMotion = LocalReducedMotion.current
+        val lift by animateDpAsState(
+            targetValue = if (lifted && !reducedMotion) (-5).dp else 0.dp,
+            animationSpec = tween(LouJiMotion.FAST_MS),
+            label = "crosshairLift",
+        )
+        // fillMaxSize 才能让 Alignment.Center 落在地图几何中心（否则会缩成 40dp 贴在顶部）。
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            // 固定锚点小圆点：永远钉在精确几何中心像素，坐标语义不变。
+            Box(
+                modifier = Modifier
+                    .size(4.dp)
+                    .background(color, CircleShape),
             )
-            drawLine(
-                color = color,
-                start = androidx.compose.ui.geometry.Offset(cx, cy - 18.dp.toPx()),
-                end = androidx.compose.ui.geometry.Offset(cx, cy - 8.dp.toPx()),
-                strokeWidth = 2.dp.toPx(),
-            )
+            androidx.compose.foundation.Canvas(
+                modifier = Modifier
+                    .size(40.dp)
+                    .graphicsLayer { translationY = lift.toPx() },
+            ) {
+                val cx = size.width / 2
+                val cy = size.height / 2
+                drawCircle(color = color, radius = 5.dp.toPx(), center = androidx.compose.ui.geometry.Offset(cx, cy))
+                drawCircle(
+                    color = color.copy(alpha = 0.35f),
+                    radius = 13.dp.toPx(),
+                    center = androidx.compose.ui.geometry.Offset(cx, cy),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx()),
+                )
+                drawLine(
+                    color = color,
+                    start = androidx.compose.ui.geometry.Offset(cx, cy - 18.dp.toPx()),
+                    end = androidx.compose.ui.geometry.Offset(cx, cy - 8.dp.toPx()),
+                    strokeWidth = 2.dp.toPx(),
+                )
+            }
         }
     }
-}
 
 /** 地图右下角迷你圆钮。 */
 @Composable

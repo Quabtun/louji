@@ -82,7 +82,11 @@ import com.quabtun.louji.ui.media.RecordMediaViewModel
 import com.quabtun.louji.ui.onboarding.OnboardingScreen
 import com.quabtun.louji.ui.settings.SettingsScreen
 import com.quabtun.louji.ui.settings.SettingsViewModel
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.graphicsLayer
 import com.quabtun.louji.ui.theme.LouJiTheme
+import com.quabtun.louji.ui.theme.LocalReducedMotion
+import com.quabtun.louji.ui.theme.LouJiMotion
 import com.quabtun.louji.ui.update.UpdateSheet
 import com.quabtun.louji.ui.update.UpdateUiState
 import com.quabtun.louji.ui.update.UpdateViewModel
@@ -210,6 +214,8 @@ private fun LouJiRoot(
 
     LouJiTheme(themeMode = settings.themeMode) {
         val scope = rememberCoroutineScope()
+        // 必须在 LouJiTheme 内部读取，才能拿到 Theme 注入的系统减弱动画状态。
+        val reducedMotion = LocalReducedMotion.current
         if (!settingsReady) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
@@ -426,15 +432,33 @@ private fun LouJiRoot(
                         startDestination = ROUTE_LEDGER,
                         modifier = Modifier.fillMaxSize(),
                         enterTransition = {
-                            fadeIn(tween(180)) + slideInHorizontally(tween(220)) { it / 12 }
+                            if (reducedMotion) {
+                                fadeIn(tween(80))
+                            } else {
+                                fadeIn(tween(180)) + slideInHorizontally(tween(220)) { it / 12 }
+                            }
                         },
-                        exitTransition = { fadeOut(tween(120)) },
-                        popEnterTransition = { fadeIn(tween(180)) },
+                        exitTransition = {
+                            if (reducedMotion) fadeOut(tween(60)) else fadeOut(tween(120))
+                        },
+                        popEnterTransition = {
+                            if (reducedMotion) fadeIn(tween(80)) else fadeIn(tween(180))
+                        },
                         popExitTransition = {
-                            fadeOut(tween(120)) + slideOutHorizontally(tween(200)) { it / 12 }
+                            if (reducedMotion) {
+                                fadeOut(tween(60))
+                            } else {
+                                fadeOut(tween(120)) + slideOutHorizontally(tween(200)) { it / 12 }
+                            }
                         },
                     ) {
-                        composable(ROUTE_LEDGER) {
+                        composable(
+                            ROUTE_LEDGER,
+                            enterTransition = { fadeIn(tween(if (reducedMotion) 80 else 160)) },
+                            exitTransition = { fadeOut(tween(if (reducedMotion) 60 else 120)) },
+                            popEnterTransition = { fadeIn(tween(if (reducedMotion) 80 else 160)) },
+                            popExitTransition = { fadeOut(tween(if (reducedMotion) 60 else 120)) },
+                        ) {
                             val viewModel: RecordListViewModel = viewModel(factory = factory)
                             RecordListScreen(
                                 viewModel = viewModel,
@@ -449,7 +473,13 @@ private fun LouJiRoot(
                                 onFocusSearchConsumed = { searchFocusTick = 0 },
                             )
                         }
-                        composable(ROUTE_MAP) {
+                        composable(
+                            ROUTE_MAP,
+                            enterTransition = { fadeIn(tween(if (reducedMotion) 80 else 160)) },
+                            exitTransition = { fadeOut(tween(if (reducedMotion) 60 else 120)) },
+                            popEnterTransition = { fadeIn(tween(if (reducedMotion) 80 else 160)) },
+                            popExitTransition = { fadeOut(tween(if (reducedMotion) 60 else 120)) },
+                        ) {
                             val viewModel: MapViewModel = viewModel(factory = factory)
                             MapScreen(
                                 viewModel = viewModel,
@@ -471,7 +501,13 @@ private fun LouJiRoot(
                                 },
                             )
                         }
-                        composable(ROUTE_ME) {
+                        composable(
+                            ROUTE_ME,
+                            enterTransition = { fadeIn(tween(if (reducedMotion) 80 else 160)) },
+                            exitTransition = { fadeOut(tween(if (reducedMotion) 60 else 120)) },
+                            popEnterTransition = { fadeIn(tween(if (reducedMotion) 80 else 160)) },
+                            popExitTransition = { fadeOut(tween(if (reducedMotion) 60 else 120)) },
+                        ) {
                             val viewModel: SettingsViewModel = viewModel(factory = factory)
                             SettingsScreen(
                                 viewModel = viewModel,
@@ -671,10 +707,21 @@ private fun LouJiRoot(
                                 onClick = { switchTab(tab.route) },
                                 modifier = Modifier.testTag("tab_${tab.route}"),
                                 icon = {
+                                    val selectedNow = currentRoute == tab.route
+                                    val iconScale by animateFloatAsState(
+                                        targetValue = if (selectedNow && !reducedMotion) 1.08f else 1f,
+                                        animationSpec = tween(LouJiMotion.FAST_MS),
+                                        label = "tabIconScale",
+                                    )
                                     Icon(
                                         painter = painterResource(tab.icon),
                                         contentDescription = tab.label,
-                                        modifier = Modifier.size(22.dp),
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .graphicsLayer {
+                                                scaleX = iconScale
+                                                scaleY = iconScale
+                                            },
                                     )
                                 },
                                 label = { Text(tab.label) },

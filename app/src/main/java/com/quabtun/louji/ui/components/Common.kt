@@ -3,6 +3,7 @@ package com.quabtun.louji.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,12 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -38,6 +45,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,8 +75,11 @@ import com.quabtun.louji.model.MediaType
 import com.quabtun.louji.model.TrustList
 import com.quabtun.louji.model.TriState
 import com.quabtun.louji.ui.theme.LocalLouJiStatusColors
+import com.quabtun.louji.ui.theme.LouJiLottieIcon
+import com.quabtun.louji.ui.theme.LouJiMotion
 import com.quabtun.louji.ui.theme.StampShape
 import com.quabtun.louji.ui.theme.TabularNumbers
+import com.quabtun.louji.ui.theme.pressScale
 import com.quabtun.louji.util.floorDisplay
 import java.io.File
 
@@ -490,6 +506,7 @@ fun EmptyState(
     modifier: Modifier = Modifier,
     icon: Painter? = painterResource(R.drawable.ic_stairs),
     action: (@Composable () -> Unit)? = null,
+    lottieRes: Int? = null,
 ) {
     ModernEmptyState(
         title = title,
@@ -497,6 +514,7 @@ fun EmptyState(
         modifier = modifier,
         icon = icon,
         action = action,
+        lottieRes = lottieRes,
     )
 }
 
@@ -634,12 +652,22 @@ fun CopyableCodeBadge(
     val colors = pillColors(PillTone.INFO)
     val haptics = LocalHapticFeedback.current
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    // 复制成功后短暂切换绿勾，让骑手一眼确认门禁密码已复制。
+    var showCopied by remember { mutableStateOf(false) }
+    LaunchedEffect(showCopied) {
+        if (showCopied) {
+            delay(900)
+            showCopied = false
+        }
+    }
     Surface(
         modifier = modifier
+            .pressScale(pressedScale = 0.95f)
             .clip(RoundedCornerShape(7.dp))
             .clickable {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 clipboard.setText(androidx.compose.ui.text.AnnotatedString(code))
+                showCopied = true
                 onCopied?.invoke()
             }
             .testTag("access_code_badge"),
@@ -653,11 +681,28 @@ fun CopyableCodeBadge(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_key),
-                contentDescription = "门禁密码，点击复制",
-                modifier = Modifier.size(13.dp),
-            )
+            AnimatedContent(
+                targetState = showCopied,
+                transitionSpec = {
+                    (fadeIn(tween(LouJiMotion.FAST_MS)) togetherWith fadeOut(tween(LouJiMotion.FAST_MS)))
+                },
+                label = "accessCodeFeedback",
+            ) { copied ->
+                if (copied) {
+                    Icon(
+                        Icons.Filled.Check,
+                        contentDescription = "已复制",
+                        modifier = Modifier.size(13.dp),
+                        tint = LocalLouJiStatusColors.current.noStair,
+                    )
+                } else {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_key),
+                        contentDescription = "门禁密码，点击复制",
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
             Text(
                 text = "#$code",
                 style = MaterialTheme.typography.labelMedium.copy(
@@ -701,10 +746,41 @@ fun <T> TileSegmentedSelector(
             ) {
                 row.forEach { (value, label) ->
                     val isSelected = value == selected
+                    // 选中态颜色平滑过渡（120ms，零硬编码色值）。
+                    val container by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            selectedContainerColor ?: MaterialTheme.colorScheme.surface
+                        } else {
+                            Color.Transparent
+                        },
+                        animationSpec = tween(LouJiMotion.FAST_MS),
+                        label = "tileContainer",
+                    )
+                    val content by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            selectedContentColor ?: MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        animationSpec = tween(LouJiMotion.FAST_MS),
+                        label = "tileContent",
+                    )
+                    val borderColor by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            selectedBorderColor
+                                ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                        } else {
+                            Color.Transparent
+                        },
+                        animationSpec = tween(LouJiMotion.FAST_MS),
+                        label = "tileBorder",
+                    )
+                    val itemSource = remember { MutableInteractionSource() }
                     Surface(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
+                            .pressScale(pressedScale = 0.98f, interactionSource = itemSource)
                             .testTag(
                                 if (testTagPrefix != null) {
                                     "${testTagPrefix}_${options.indexOfFirst { it.first == value }}"
@@ -714,29 +790,19 @@ fun <T> TileSegmentedSelector(
                             )
                             .selectable(
                                 selected = isSelected,
+                                interactionSource = itemSource,
+                                indication = null,
                                 role = Role.RadioButton,
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     onSelect(value)
                                 },
                             ),
-                        color = if (isSelected) {
-                            selectedContainerColor ?: MaterialTheme.colorScheme.surface
-                        } else {
-                            Color.Transparent
-                        },
-                        contentColor = if (isSelected) {
-                            selectedContentColor ?: MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        color = container,
+                        contentColor = content,
                         shape = RoundedCornerShape(9.dp),
                         border = if (isSelected) {
-                            BorderStroke(
-                                1.dp,
-                                selectedBorderColor
-                                    ?: MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                            )
+                            BorderStroke(1.dp, borderColor)
                         } else {
                             null
                         },
@@ -853,10 +919,40 @@ private fun <T> CompactSegmentedOptions(
     ) {
         options.forEachIndexed { index, (value, text) ->
             val isSelected = value == selected
+            // 选中态颜色平滑过渡（120ms，零硬编码色值）。
+            val container by animateColorAsState(
+                targetValue = if (isSelected) {
+                    selectedContainerColor ?: MaterialTheme.colorScheme.surface
+                } else {
+                    Color.Transparent
+                },
+                animationSpec = tween(LouJiMotion.FAST_MS),
+                label = "compactContainer",
+            )
+            val content by animateColorAsState(
+                targetValue = if (isSelected) {
+                    selectedContentColor ?: MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                animationSpec = tween(LouJiMotion.FAST_MS),
+                label = "compactContent",
+            )
+            val border by animateColorAsState(
+                targetValue = if (isSelected) {
+                    selectedBorderColor ?: MaterialTheme.colorScheme.outline
+                } else {
+                    Color.Transparent
+                },
+                animationSpec = tween(LouJiMotion.FAST_MS),
+                label = "compactBorder",
+            )
+            val itemSource = remember { MutableInteractionSource() }
             Surface(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 34.dp)
+                    .pressScale(pressedScale = 0.98f, interactionSource = itemSource)
                     .testTag(
                         if (testTagPrefix != null) {
                             "${testTagPrefix}_$index"
@@ -866,28 +962,19 @@ private fun <T> CompactSegmentedOptions(
                     )
                     .selectable(
                         selected = isSelected,
+                        interactionSource = itemSource,
+                        indication = null,
                         role = Role.RadioButton,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             onSelect(value)
                         },
                     ),
-                color = if (isSelected) {
-                    selectedContainerColor ?: MaterialTheme.colorScheme.surface
-                } else {
-                    Color.Transparent
-                },
-                contentColor = if (isSelected) {
-                    selectedContentColor ?: MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                color = container,
+                contentColor = content,
                 shape = RoundedCornerShape(8.dp),
                 border = if (isSelected) {
-                    BorderStroke(
-                        1.dp,
-                        selectedBorderColor ?: MaterialTheme.colorScheme.outline,
-                    )
+                    BorderStroke(1.dp, border)
                 } else {
                     null
                 },
@@ -924,6 +1011,7 @@ fun ModernEmptyState(
     modifier: Modifier = Modifier,
     icon: Painter? = painterResource(R.drawable.ic_stairs),
     action: (@Composable () -> Unit)? = null,
+    lottieRes: Int? = null,
 ) {
     Column(
         modifier = modifier
@@ -931,7 +1019,7 @@ fun ModernEmptyState(
             .padding(horizontal = 28.dp, vertical = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (icon != null) {
+        if (icon != null || lottieRes != null) {
             Box(
                 modifier = Modifier
                     .size(96.dp)
@@ -944,12 +1032,23 @@ fun ModernEmptyState(
                         .background(MaterialTheme.colorScheme.surface, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        painter = icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(32.dp),
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
+                    if (lottieRes != null) {
+                        // 离线 Lottie 空态：主题着色 + 单次播放 + 减弱动画定格终态。
+                        LouJiLottieIcon(
+                            rawRes = lottieRes,
+                            tintColor = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(44.dp),
+                            iterations = 1,
+                            fallbackPainter = icon,
+                        )
+                    } else if (icon != null) {
+                        Icon(
+                            painter = icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(32.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -1144,20 +1243,35 @@ private fun TrustListSwitcherOption(
     val container = if (whitelisted) status.noStairContainer else status.dangerContainer
     val content = if (whitelisted) status.onNoStairContainer else status.onDangerContainer
     val accent = if (whitelisted) status.noStair else status.danger
+    // 选中态颜色平滑过渡（120ms）。
+    val animatedContainer by animateColorAsState(
+        targetValue = if (selected) container else Color.Transparent,
+        animationSpec = tween(LouJiMotion.FAST_MS),
+        label = "trustContainer",
+    )
+    val animatedContent by animateColorAsState(
+        targetValue = if (selected) content else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(LouJiMotion.FAST_MS),
+        label = "trustContent",
+    )
+    val itemSource = remember { MutableInteractionSource() }
     Surface(
         modifier = modifier
             .heightIn(min = 48.dp)
+            .pressScale(pressedScale = 0.98f, interactionSource = itemSource)
             .testTag("trust_tab_${trustList.name}")
             .selectable(
                 selected = selected,
+                interactionSource = itemSource,
+                indication = null,
                 role = Role.RadioButton,
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     onSelect(trustList)
                 },
             ),
-        color = if (selected) container else Color.Transparent,
-        contentColor = if (selected) content else MaterialTheme.colorScheme.onSurfaceVariant,
+        color = animatedContainer,
+        contentColor = animatedContent,
         shape = RoundedCornerShape(10.dp),
         border = if (selected) BorderStroke(1.5.dp, accent) else null,
     ) {
