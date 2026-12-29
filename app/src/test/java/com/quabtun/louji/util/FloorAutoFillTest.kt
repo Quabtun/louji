@@ -14,9 +14,9 @@ class FloorAutoFillTest {
     @Test
     fun roomLeadingDigitFillsFloor() {
         assertEquals("3", FloorAutoFill.fromRoom("302", FloorDecision("")).floor)
-        assertEquals("1", FloorAutoFill.fromRoom("1804", FloorDecision("")).floor)
+        assertEquals("18", FloorAutoFill.fromRoom("1804", FloorDecision("")).floor)
         assertEquals("5", FloorAutoFill.fromRoom("A502", FloorDecision("")).floor)
-        assertEquals("2", FloorAutoFill.fromRoom("2-301", FloorDecision("")).floor)
+        assertEquals("3", FloorAutoFill.fromRoom("2-301", FloorDecision("")).floor)
     }
 
     @Test
@@ -49,7 +49,7 @@ class FloorAutoFillTest {
 
         val decision = FloorAutoFill.fromRoom("1804", cleared)
 
-        assertEquals("1", decision.floor)
+        assertEquals("18", decision.floor)
         assertFalse(decision.manuallyEdited)
         assertTrue(decision.autoFilledFromRoom)
     }
@@ -77,7 +77,7 @@ class FloorAutoFillTest {
             overwrite = false,
         )
 
-        assertEquals("1", decision.floor)
+        assertEquals("18", decision.floor)
         assertFalse(decision.manuallyEdited)
         assertTrue(decision.autoFilledFromRoom)
     }
@@ -91,7 +91,7 @@ class FloorAutoFillTest {
         assertTrue(kept.manuallyEdited)
 
         val replaced = FloorAutoFill.fromParsed(manual, null, "1804", overwrite = true)
-        assertEquals("1", replaced.floor)
+        assertEquals("18", replaced.floor)
         assertFalse(replaced.manuallyEdited)
         assertTrue(replaced.autoFilledFromRoom)
     }
@@ -108,7 +108,7 @@ class FloorAutoFillTest {
             addressFloor = null,
             roomNo = "1804",
         )
-        assertEquals("1", unlocked.floor)
+        assertEquals("18", unlocked.floor)
         assertTrue(unlocked.autoFilledFromRoom)
     }
 }

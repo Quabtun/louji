@@ -79,7 +79,7 @@ class OrderScreenshotCleanerTest {
         val parsed = ClipboardOrderParser.parse(raw)
         assertEquals("阳光花园 3栋", parsed.location)
         assertEquals("1804", parsed.roomNo)
-        assertEquals("1", parsed.floor)
+        assertEquals("18", parsed.floor)
         assertEquals("4821", parsed.phoneTail)
         assertEquals("别敲门", parsed.remarkHint)
     }

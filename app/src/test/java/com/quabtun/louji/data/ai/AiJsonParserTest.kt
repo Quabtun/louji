@@ -47,10 +47,10 @@ class AiJsonParserTest {
         )
         assertNull(result?.floor)
         val draft = result!!.toRecordDraft(TrustList.WHITELIST)
-        assertEquals("1", draft.floor)
+        assertEquals("18", draft.floor)
         assertEquals(TriState.NO, draft.noStairs)
         assertEquals(TrustList.WHITELIST, draft.trustList)
-        assertEquals("1", result.toParsedOrder().floor)
+        assertEquals("18", result.toParsedOrder().floor)
     }
 
     @Test
@@ -291,5 +291,24 @@ class AiJsonParserTest {
             """{"mapLandmarks":["某路","13812345678","某小区 3栋1804室","尾号 4821","某小学","某中学","某广场","某公园"]}""",
         )!!
         assertEquals(listOf("某路", "某小学", "某中学", "某广场", "某公园"), result.mapLandmarks)
+    }
+
+    // 未裁剪上下文块：跳过已包含于主地址的行、去重、带固定标题。
+    @Test
+    fun buildReferenceBlockSkipsLinesAlreadyInStructuredBaseAndDedupes() {
+        val structured = "[订单核心卡片]\n某巷 43号一单元"
+        val refs = listOf("某巷 43号一单元", "某小学", "某小学", "某路", "3栋2单元")
+        val block = buildReferenceBlock(refs, structured)!!
+        assertFalse("已在主地址中的行不应重复：$block", block.contains("43号一单元"))
+        assertTrue("应保留缺口行", block.contains("某小学") && block.contains("某路"))
+        assertEquals(1, Regex("某小学").findAll(block).count())
+        assertTrue("应带固定标题", block.startsWith("[未裁剪上下文参考"))
+    }
+
+    // 全部已包含于主地址 → 不重复追加。
+    @Test
+    fun buildReferenceBlockReturnsNullWhenEverythingAlreadyPresent() {
+        val structured = "某巷 43号一单元 某小学"
+        assertNull(buildReferenceBlock(listOf("某巷 43号一单元", "某小学"), structured))
     }
 }

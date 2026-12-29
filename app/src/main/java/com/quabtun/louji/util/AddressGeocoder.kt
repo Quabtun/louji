@@ -143,7 +143,10 @@ class AddressGeocoder(context: Context) {
         // 否则用户输入框带「401房」时整次地址搜索会被门禁拦截返回 null（明明查的是公开地名）。
         val publicAddress = runCatching {
             ClipboardOrderParser.splitAddress(rawLocation).location
-        }.getOrNull()?.takeIf { it.isNotBlank() } ?: rawLocation
+        }.getOrNull()
+            ?.trim('（', '）', '(', ')', ' ')
+            ?.takeIf { it.isNotBlank() }
+            ?: rawLocation.trim('（', '）', '(', ')', ' ')
         val clean = LocalPrivacyRedactor.sanitizeExternalDestinationName(publicAddress)
         if (clean == "目的地" || LocalPrivacyRedactor.shouldBlockExternalMapSearch(clean)) {
             return@withContext null

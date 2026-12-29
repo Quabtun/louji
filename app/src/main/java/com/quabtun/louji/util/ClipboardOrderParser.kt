@@ -126,6 +126,8 @@ object ClipboardOrderParser {
     )
     private val roomSuffix = Regex("""(?<![\dA-Za-z])([A-Za-z]?\d{2,4})\s*(?:室|号房|房)""")
     private val trailingRoomDigits = Regex("""(\d{3,4})\s*$""")
+    /** 「字母+数字」楼栋前缀（`B1` / `a12`），横线房号 `B1-105` 的左侧段。 */
+    private val letterDigitPrefix = Regex("""^[A-Za-z]+\d+$""")
     private val buildingMarker = Regex(
         """(栋|号楼|座|单元|层|楼|幢|号|工业园|科技园|园区|村|巷|弄)""",
     )
@@ -641,9 +643,45 @@ object ClipboardOrderParser {
             ?: roomDashed.find(text)?.groupValues?.getOrNull(1)
             ?: roomSuffix.find(text)?.groupValues?.getOrNull(1)
 
-    /** 1804 → 1, 302 → 3, A502 → 5, 2-301 → 2; a room without digits derives nothing. */
-    fun deriveFloorFromRoom(room: String?): String? =
-        room?.firstOrNull { it.isDigit() }?.toString()
+    /**
+     * 从房号推导楼层。规则（保守，不含数字或 1–2 位纯数字一律返回 null，绝不瞎猜）：
+     * - `B1-105` / `b2-201` → `B1` / `B2`（横线前为「字母+数字」楼栋前缀，直接作楼层）
+     * - `2-301` → `3`（横线前为纯数字时，取横线后房号段推导楼层）
+     * - `1804` / `1203` / `2506` → `18` / `12` / `25`（4 位纯数字取前 2 位，范围 1..99）
+     * - `0104` → `1`（前导零剥掉，楼层永远是纯十进制整数）
+     * - `302` / `601` → `3` / `6`（3 位纯数字取前 1 位）
+     * - `A502` → `5`（剥离字母前缀后按 3 位数字处理）
+     * - `05` / `12` → null
+     */
+    fun deriveFloorFromRoom(room: String?): String? {
+        val raw = room?.trim()?.filterNot(Char::isWhitespace) ?: return null
+        if (raw.isEmpty()) return null
+
+        // 1) 短横线分隔：B1-105 / b2-201 / 2-301
+        val dashIndex = raw.indexOfFirst { it == '-' || it == '—' || it == '－' }
+        if (dashIndex > 0 && dashIndex < raw.length - 1) {
+            val left = raw.substring(0, dashIndex)
+            val right = raw.substring(dashIndex + 1)
+            if (letterDigitPrefix.matches(left)) return left.uppercase()
+            // 其余（左侧纯数字 / 其它）一律用横线右侧房号段推导。
+            return floorFromDigits(right)
+        }
+
+        // 2) 无短横线：按房号里的数字段推导（A502 → 502），floorFromDigits 内部自行滤出数字。
+        return floorFromDigits(raw)
+    }
+
+    /** 数字房号段 → 楼层：4 位取前 2 位（1..99），3 位取前 1 位，其余 null。 */
+    private fun floorFromDigits(segment: String?): String? {
+        val digits = segment?.filter(Char::isDigit) ?: return null
+        val prefix = when (digits.length) {
+            4 -> digits.substring(0, 2)
+            3 -> digits.substring(0, 1)
+            else -> return null
+        }
+        // 经 Int 往返去掉 `0104` → `01` 的前导零；0 层不存在，一并排除。
+        return prefix.toIntOrNull()?.takeIf { it in 1..99 }?.toString()
+    }
 
     private fun deriveFloor(room: String?): String? = deriveFloorFromRoom(room)
 

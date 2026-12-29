@@ -236,8 +236,76 @@ class LocalPrivacyRedactorTest {
         val enriched = enrichExtractedRecord(cleaned, "阳光花园3栋1804 尾号4821 会下楼拿")
         assertEquals("阳光花园3栋", enriched.location)
         assertEquals("1804", enriched.roomNo)
-        assertEquals("1", enriched.floor)
+        assertEquals("18", enriched.floor)
         assertEquals("4821", enriched.phoneTail)
         assertEquals(TriState.YES, enriched.willComeDown)
+    }
+
+    // 12. 占位符替换为空格：前后词不得直接粘连出不存在的词。
+    @Test
+    fun sanitizeExtractedRecordPlaceholderDoesNotGlueWords() {
+        val cleaned = LocalPrivacyRedactor.sanitizeExtractedRecord(
+            extracted = AiExtractedRecord(location = "阳光[NAME]花园"),
+            localPhoneTail = null,
+        )
+        assertFalse(cleaned.location?.contains("[NAME]") == true)
+        // 保留两侧独立词并用空格分隔，而不是粘成「阳光花园」这种未脱敏的新词。
+        assertEquals("阳光 花园", cleaned.location)
+    }
+
+    // 13. groundAndSanitizeExtraction：原文不存在的幻觉房号/地标被剔除，合法重组 location 保留。
+    @Test
+    fun groundingDropsHallucinatedRoomAndLandmarks() {
+        val record = AiExtractedRecord(
+            location = "清风巷 43号一单元",
+            roomNo = "9999",
+            mapLandmarks = listOf("清风巷", "不存在路"),
+        )
+        val grounded = groundAndSanitizeExtraction(
+            record = record,
+            sourceText = "清风巷 43号一单元401房 尾号4624",
+            landmarks = listOf("清风巷"),
+            fallbackLocation = "清风巷 43号一单元",
+        )
+        assertNull("原文完全没有 9999，应剔除", grounded.roomNo)
+        assertEquals(listOf("清风巷"), grounded.mapLandmarks)
+        assertEquals("清风巷 43号一单元", grounded.location)
+    }
+
+    // 14. groundAndSanitizeExtraction：完全无原文依据的 location 回退本地解析。
+    @Test
+    fun groundingFallsBackWhenLocationHasNoEvidence() {
+        val record = AiExtractedRecord(location = "完全虚构的世外桃源")
+        val grounded = groundAndSanitizeExtraction(
+            record = record,
+            sourceText = "清风巷 43号一单元401房",
+            fallbackLocation = "清风巷 43号一单元",
+        )
+        assertEquals("清风巷 43号一单元", grounded.location)
+    }
+
+    // 15. groundAndSanitizeExtraction：带楼栋/汉字的真实房号（`3栋1804`）不能被当成幻觉误杀。
+    @Test
+    fun groundingKeepsRealRoomNoWithBuildingPrefix() {
+        val record = AiExtractedRecord(
+            location = "清风巷 43号一单元",
+            roomNo = "3栋1804",
+        )
+        val grounded = groundAndSanitizeExtraction(
+            record = record,
+            sourceText = "清风巷 43号一单元 3栋1804 尾号4624",
+        )
+        assertEquals("原文里确有 3栋1804，必须保留", "3栋1804", grounded.roomNo)
+    }
+
+    // 16. groundAndSanitizeExtraction：数字段在原文中不存在的房号仍要剔除（幻觉防线不放松）。
+    @Test
+    fun groundingStillDropsRoomNoWhoseDigitsAreAbsent() {
+        val record = AiExtractedRecord(location = "清风巷 43号一单元", roomNo = "3栋9999")
+        val grounded = groundAndSanitizeExtraction(
+            record = record,
+            sourceText = "清风巷 43号一单元 3栋 尾号4624",
+        )
+        assertNull("9999 原文没有，应剔除", grounded.roomNo)
     }
 }

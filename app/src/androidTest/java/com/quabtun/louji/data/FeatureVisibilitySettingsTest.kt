@@ -21,10 +21,9 @@ class FeatureVisibilitySettingsTest {
 
         val settings = store.settings.first()
 
-        // 低频入口默认隐藏；秒存与自动保存保持默认可用。
+        // 低频入口默认隐藏；自动保存保持默认可用。
         assertFalse(settings.showBuildingTab)
         assertFalse(settings.showInsightsTab)
-        assertTrue(settings.showQuickSaveBar)
         assertFalse(settings.enableBatchAndArchive)
         assertFalse(settings.enableFullFormFields)
         assertFalse(settings.enableMediaProTools)
@@ -37,12 +36,10 @@ class FeatureVisibilitySettingsTest {
         val store = SettingsStore(context)
         store.setShowBuildingTab(true)
         store.setEnableFullFormFields(true)
-        store.setShowQuickSaveBar(false)
 
         val reloaded = SettingsStore(context).settings.first()
         assertTrue(reloaded.showBuildingTab)
         assertTrue(reloaded.enableFullFormFields)
-        assertFalse(reloaded.showQuickSaveBar)
         // Untouched switches stay at their defaults.
         assertFalse(reloaded.showInsightsTab)
         assertFalse(reloaded.enableMediaProTools)
@@ -50,7 +47,6 @@ class FeatureVisibilitySettingsTest {
         // Restore defaults for other tests.
         store.setShowBuildingTab(false)
         store.setEnableFullFormFields(false)
-        store.setShowQuickSaveBar(true)
     }
 
     @Test

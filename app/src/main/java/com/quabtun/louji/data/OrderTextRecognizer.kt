@@ -112,6 +112,9 @@ object OcrLineComposer {
     /** 最右侧独立 UI 按钮框（`导航`/`查看地图`/`拨打电话`/`复制`/`反馈`）。 */
     private val RIGHT_UI_BUTTON = Regex("^(?:导航|查看地图|拨打电话|复制|反馈)$")
 
+    /** 连续空白收敛（对象级预编译，避免在每行循环内重复构造）。 */
+    private val MULTI_SPACE = Regex("""\s{2,}""")
+
     fun compose(boxes: List<OcrLineBox>, imageWidth: Int = 0): List<String> {
         if (boxes.isEmpty()) return emptyList()
         val sorted = boxes.sortedWith(compareBy({ it.centerY }, { it.left }))
@@ -130,6 +133,8 @@ object OcrLineComposer {
         }
 
         val output = mutableListOf<String>()
+        // 跨分片重叠去重：最近 4 行归一化文本滑窗，避免 overlap=140 分片把断块重复输出。
+        val recentNormalized = ArrayDeque<String>()
         rows.forEach { row ->
             val ordered = row.sortedBy { it.left }
             val filtered = mutableListOf<OcrLineBox>()
@@ -154,18 +159,68 @@ object OcrLineComposer {
                 filtered += box
                 if (text.isNotEmpty()) pendingMain = true
             }
-            val seen = HashSet<String>()
-            val text = filtered
-                .map { it.text }
-                .filter { seen.add(it) }
-                .joinToString(" ")
-                .replace(Regex("""\s{2,}"""), " ")
-                .trim()
+            // 几何去重：仅丢弃与上一 Box X 区间重叠 > 70% 且文本完全相同的重复框，
+            // 不再用 HashSet 粗暴去掉同一行内合法的重复词。
+            val deduped = mutableListOf<OcrLineBox>()
+            for (box in filtered) {
+                val prev = deduped.lastOrNull()
+                val sameText = prev != null && prev.text.trim() == box.text.trim() &&
+                    box.text.isNotBlank()
+                if (sameText && prev != null && overlapRatio(prev, box) > 0.7f) continue
+                deduped += box
+            }
+            val text = buildString {
+                var prevBox: OcrLineBox? = null
+                deduped.forEach { box ->
+                    val piece = box.text.trim()
+                    if (piece.isEmpty()) return@forEach
+                    val prev = prevBox
+                    if (prev != null) {
+                        val gap = (box.left - prev.right).toFloat()
+                        if (!shouldJoinWithoutSpace(prev, box, gap)) append(' ')
+                    }
+                    append(piece)
+                    prevBox = box
+                }
+            }.replace(MULTI_SPACE, " ").trim()
             if (text.isEmpty()) return@forEach
-            if (output.lastOrNull() == text) return@forEach
+            if (recentNormalized.contains(text)) return@forEach
+            recentNormalized.addLast(text)
+            if (recentNormalized.size > 4) recentNormalized.removeFirst()
             output += text
         }
         return output
+    }
+
+    /** 两 Box 的 X 区间重叠占较窄者宽度的比例；零宽框（right==left）退化为「同一 left 即重叠」。 */
+    private fun overlapRatio(a: OcrLineBox, b: OcrLineBox): Float {
+        val left = kotlin.math.max(a.left, b.left)
+        val right = kotlin.math.min(a.right, b.right)
+        val overlap = (right - left).toFloat()
+        if (overlap <= 0f) {
+            // 零宽/退化框：同一 left 起点的重复检测框视为完全重叠。
+            return if (a.left == b.left) 1f else 0f
+        }
+        val narrower = kotlin.math.min(a.right - a.left, b.right - b.left).toFloat()
+        return if (narrower <= 0f) 1f else (overlap / narrower).coerceAtMost(1f)
+    }
+
+    private fun isCjkOrCjkPunct(ch: Char): Boolean =
+        ch in '\u4e00'..'\u9fff' || ch in '\u3000'..'\u303f' || ch in '\uff00'..'\uffef'
+
+    /**
+     * 相邻 Box 是否应无缝拼接（不插空格）：
+     * ① 中文/中文标点相邻 → 直接拼接；
+     * ② 汉字与数字/字母紧贴且水平间隙 < max(height) * 0.6 → 直接拼接。
+     */
+    private fun shouldJoinWithoutSpace(prev: OcrLineBox, curr: OcrLineBox, gap: Float): Boolean {
+        val a = prev.text.trim().lastOrNull() ?: return false
+        val b = curr.text.trim().firstOrNull() ?: return false
+        if (isCjkOrCjkPunct(a) && isCjkOrCjkPunct(b)) return true
+        val mixed = (isCjkOrCjkPunct(a) && b.isLetterOrDigit()) ||
+            (isCjkOrCjkPunct(b) && a.isLetterOrDigit())
+        val threshold = kotlin.math.max(prev.height, curr.height) * 0.6f
+        return mixed && gap < threshold
     }
 }
 

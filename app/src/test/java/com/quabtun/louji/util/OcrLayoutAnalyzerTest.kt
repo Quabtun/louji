@@ -385,4 +385,49 @@ class OcrLayoutAnalyzerTest {
             noteSection.contains("3号楼2单元5层") && noteSection.contains("5层"),
         )
     }
+
+    // 混排横幅行：同一地址行夹带横幅片段（#1234）时，不能整行丢弃地址正文。
+    @Test
+    fun bannerMixedWithAddressKeepsAddressBody() {
+        val layout = OcrLayoutAnalyzer.analyze(
+            OcrResult(
+                rawText = "剩余 24分钟\n收货地址 幸福小区3栋2单元 #1234\n尾号 4624",
+                boxes = listOf(
+                    box("剩余 24分钟", 40, 500),
+                    box("收货地址 幸福小区3栋2单元 #1234", 40, 800, height = 50, right = 640),
+                    box("尾号 4624", 40, 1100),
+                ),
+                imageWidth = 1_000,
+                imageHeight = 2_000,
+            ),
+        )
+        assertTrue(
+            "剥除横幅片段后应保留地址正文：${layout.coreText}",
+            layout.coreText.contains("幸福小区3栋2单元"),
+        )
+        assertFalse("横幅片段不应残留", layout.coreText.contains("剩余") || layout.coreText.contains("#1234"))
+    }
+
+    // 无括号长地址折行：地址主体行 + 下一行短楼栋段 → 合并为同一逻辑行。
+    @Test
+    fun unwrappedAddressWrapMergesNextBlockRow() {
+        val layout = OcrLayoutAnalyzer.analyze(
+            OcrResult(
+                rawText = "剩余 24分钟\n收货地址 石门东村\n3号楼2单元\n尾号 4624",
+                boxes = listOf(
+                    box("剩余 24分钟", 40, 500),
+                    box("收货地址 石门东村", 40, 800, height = 40, right = 240),
+                    box("3号楼2单元", 40, 846, height = 40, right = 260),
+                    box("尾号 4624", 40, 1100),
+                ),
+                imageWidth = 1_000,
+                imageHeight = 2_000,
+            ),
+        )
+        assertTrue(
+            "折行地址应合并到同一逻辑行：${layout.coreText}",
+            layout.coreText.contains("石门东村 3号楼2单元") ||
+                layout.coreText.contains("石门东村3号楼2单元"),
+        )
+    }
 }

@@ -117,8 +117,9 @@ object LocalPrivacyRedactor {
         ) {
             return true
         }
-        // 2) 台账业务词（尾号/房号/备注/黑名单/门坏…）一票否决。
+        // 2) 台账业务词（尾号/房号/备注/黑名单/门坏…）与独立性别称呼一票否决。
         if (PRIVACY_KEYWORDS.any { value.contains(it) }) return true
+        if (GENDER_LABEL_KEYWORD.containsMatchIn(value)) return true
         // 3) 房号结构（401房 / 1804室 / 3栋1804）属于隐私，即使带小区名也不外发。
         if (ROOM_NO_STRUCTURE.containsMatchIn(value)) return true
         // 4) 地址样式放行：公开路名/小区名 + 楼栋/门牌，是精准寻址的必要输入。
@@ -127,7 +128,7 @@ object LocalPrivacyRedactor {
         if (value.all { it.isDigit() }) return true
         val digits = value.count { it.isDigit() }
         val digitRatio = digits.toFloat() / value.length.toFloat()
-        return digitRatio > 0.6f && Regex("""\d{3,}""").containsMatchIn(value)
+        return digitRatio > 0.6f && THREE_PLUS_DIGITS.containsMatchIn(value)
     }
 
     /** 地址样式判定：强地名特征（路/街/巷/小区…）或「≥2 个汉字 + 弱门牌特征」。 */
@@ -142,10 +143,22 @@ object LocalPrivacyRedactor {
         if (name.isNullOrBlank()) return FALLBACK_DESTINATION
         var text = redactCore(name, IntArray(1))
         text = PLACEHOLDER_TOKEN.replace(text, "")
-        text = text.replace(Regex("""\s+"""), " ")
+        text = text.replace(MULTI_SPACE, " ")
             .trim()
             .trim('，', ',', '。', '；', ';', '：', ':')
         return text.ifBlank { FALLBACK_DESTINATION }.take(60)
+    }
+
+    /**
+     * 剥离地标文本中的脱敏占位符（`[NAME]`/`[TAIL]` 等），避免标记残留到小地图参照。
+     * 占位符替换为空格再收敛空白，防止两侧文字硬拼接。
+     */
+    fun stripPlaceholders(value: String?): String? {
+        if (value == null) return null
+        val stripped = PLACEHOLDER_TOKEN.replace(value, " ")
+            .replace(MULTI_SPACE, " ")
+            .trim()
+        return stripped.takeIf { it.isNotEmpty() }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -218,8 +231,9 @@ object LocalPrivacyRedactor {
 
     private fun cleanField(raw: String?): String? {
         if (raw == null) return null
-        var cleaned = PLACEHOLDER_TOKEN.replace(raw, "")
-            .replace(Regex("""\s+"""), " ")
+        // 占位符替换为空格而非空串，避免占位符两侧字符直接粘连出不存在的词。
+        var cleaned = PLACEHOLDER_TOKEN.replace(raw, " ")
+            .replace(MULTI_SPACE, " ")
             .trim()
         // 修剪脱敏残留的孤立标点（开头/结尾的 ：,、 等）。
         cleaned = cleaned.trim('：', ':', '，', ',', '、', '。', '；', ';', '·', '|', '-')
@@ -296,6 +310,12 @@ object LocalPrivacyRedactor {
         """(?i)([?&](?:key|token|apikey|api_key|access_token)=)[^&\s"'，,。;；]+""",
     )
 
+    /** 连续空白收敛（对象级预编译，热路径复用）。 */
+    private val MULTI_SPACE = Regex("""\s+""")
+
+    /** 连续 3 位以上数字（电话号码高危判定）。 */
+    private val THREE_PLUS_DIGITS = Regex("""\d{3,}""")
+
     private val PLACEHOLDER_TOKEN = Regex(
         """\[(?:PHONE|NAME|ORDER_NO|TAIL|ACCESS_CODE|REDACTED[A-Z_]*)\]""",
     )
@@ -310,8 +330,11 @@ object LocalPrivacyRedactor {
 
     private val PRIVACY_KEYWORDS = listOf(
         "尾号", "手机", "电话", "联系", "房号", "门牌", "黑名单", "白名单", "备注",
-        "客户", "顾客", "会下楼", "门坏", "门损", "密码", "男", "女", "差评", "投诉",
+        "客户", "顾客", "会下楼", "门坏", "门损", "密码", "差评", "投诉",
     )
+
+    /** 仅拦截独立性别词/称呼（如「男」「女」「性别：女」），避免误伤含单字的正规地名。 */
+    private val GENDER_LABEL_KEYWORD = Regex("""(?:^|[\s，,:：])(?:男|女)(?:$|[\s，,:：])|性别""")
 
     /**
      * 房号结构：401房 / 1804室 / 3栋1804 / 2-301 / B1-105 / A502 / 43号 401，

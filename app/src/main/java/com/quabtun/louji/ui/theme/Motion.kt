@@ -142,7 +142,10 @@ fun Modifier.pressScale(
         animationSpec = LouJiMotion.CrispSpring,
         label = "loujiPressScale",
     )
-    this.then(passiveModifier).graphicsLayer(scaleX = scale, scaleY = scale)
+    this.then(passiveModifier).graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
 }
 
 /**

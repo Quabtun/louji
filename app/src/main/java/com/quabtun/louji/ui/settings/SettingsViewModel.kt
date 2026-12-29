@@ -167,10 +167,6 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { container.settings.setShowInsightsTab(enabled) }
     }
 
-    fun setShowQuickSaveBar(enabled: Boolean) {
-        viewModelScope.launch { container.settings.setShowQuickSaveBar(enabled) }
-    }
-
     fun setEnableBatchAndArchive(enabled: Boolean) {
         viewModelScope.launch { container.settings.setEnableBatchAndArchive(enabled) }
     }
@@ -274,7 +270,15 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         aiIngestJob?.cancel()
         aiIngestJob = viewModelScope.launch {
             val outcome = try {
-                container.aiOrderAnalyzer.analyze(text, imageUri, trustList)
+                container.aiOrderAnalyzer.analyze(
+                    text = text,
+                    imageUri = imageUri,
+                    overrideTrustList = trustList,
+                    workRegionHint = listOf(
+                        container.addressGeocoder.currentWorkCity(),
+                        container.addressGeocoder.currentWorkDistrict(),
+                    ).filter { it.isNotBlank() }.joinToString("").takeIf { it.isNotBlank() },
+                )
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (_: Throwable) {

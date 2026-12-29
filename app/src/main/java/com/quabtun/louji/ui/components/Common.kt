@@ -613,8 +613,8 @@ private fun pillColors(tone: PillTone): PillColors {
 @Composable
 fun SemanticPill(
     text: String,
-    tone: PillTone = PillTone.NEUTRAL,
     modifier: Modifier = Modifier,
+    tone: PillTone = PillTone.NEUTRAL,
     iconRes: Int? = null,
 ) {
     val colors = pillColors(tone)

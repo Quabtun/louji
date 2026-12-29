@@ -37,7 +37,8 @@ object AiJsonParser {
             "location", "address", "addr", "building", "community", "place",
             "小区", "地址", "位置", "楼栋",
         ),
-        Field.ROOM_NO to listOf("roomNo", "room", "roomNumber", "doorNo", "houseNo", "房号", "房间号", "门牌号"),
+        // 刻意排除 doorNo / 门牌号：街道门牌号（如「43号」）不能被误当成房号。
+        Field.ROOM_NO to listOf("roomNo", "room", "roomNumber", "houseNo", "房号", "房间号"),
         Field.FLOOR to listOf("floor", "floorNo", "level", "story", "楼层", "层数"),
         Field.PHONE_TAIL to listOf("phoneTail", "tail", "phone", "mobileTail", "手机尾号", "尾号", "电话尾号"),
         Field.GENDER to listOf("gender", "sex", "性别"),
@@ -184,6 +185,7 @@ object AiJsonParser {
             else -> emptyList()
         }
         return rawItems
+            .mapNotNull { LocalPrivacyRedactor.stripPlaceholders(it) }
             .map { it.trim().take(20) }
             .filter { it.length in 2..20 }
             .filter { !LocalPrivacyRedactor.shouldBlockExternalMapSearch(it) }
@@ -227,7 +229,7 @@ object AiJsonParser {
         return if (trimmed.lowercase(Locale.ROOT) in NULL_LITERALS) null else trimmed
     }
 
-    private fun collapseSpaces(value: String): String = value.replace(Regex("""\s+"""), " ").trim()
+    private fun collapseSpaces(value: String): String = value.replace(MULTI_SPACE_WS, " ").trim()
 
     private fun parseGender(raw: String?): Gender? = when (normalize(raw)) {
         "MALE", "男", "先生", "男士", "帅哥" -> Gender.MALE
@@ -330,20 +332,20 @@ internal fun normalizeFloor(raw: String?): String? {
     if (value.isEmpty()) return null
 
     // 地下室：B1 / b1 / 负1层 / 负一层 / 地下1层 / 地下一层
-    if (Regex("""(?i)^(?:B|负|地下|下)""").containsMatchIn(value) ||
-        Regex("""负一|地下一|下一""").containsMatchIn(value)
+    if (BASEMENT_PREFIX.containsMatchIn(value) ||
+        BASEMENT_CN_HINT.containsMatchIn(value)
     ) {
-        val digits = Regex("""\d{1,3}""").find(value)?.value
+        val digits = DIGITS_1_3.find(value)?.value
         return "B" + (digits ?: "1")
     }
 
     // 带楼层后缀的阿拉伯数字：6F / 6楼 / 6层 / 第6层
-    Regex("""^第?\s*(\d{1,3})\s*(?:层|楼|F|f)$""").find(value)?.let {
+    FLOOR_SUFFIX_ARABIC.find(value)?.let {
         return it.groupValues[1]
     }
 
     // 纯中文楼层：一楼 ~ 二十楼 / 六层 / 十八楼
-    if (value.none { it.isDigit() } && Regex("""[\u4e00-\u9fa5]""").containsMatchIn(value)) {
+    if (value.none { it.isDigit() } && CJK_CHAR.containsMatchIn(value)) {
         return chineseFloorToArabic(value)
     }
 
@@ -356,8 +358,17 @@ internal fun normalizeRoomNo(raw: String?): String? {
     if (raw == null) return null
     val value = raw.trim()
     if (value.isEmpty()) return null
-    return value.replace(Regex("""[室房户]+$"""), "").trim().takeIf { it.isNotEmpty() }
+    return value.replace(ROOM_TRAILING_SUFFIX, "").trim().takeIf { it.isNotEmpty() }
 }
+
+// 楼层/房号归一化热路径正则（文件级预编译，避免每次调用构造；pattern 与原内联逐字符一致）。
+private val MULTI_SPACE_WS = Regex("""\s+""")
+private val BASEMENT_PREFIX = Regex("""(?i)^(?:B|负|地下|下)""")
+private val BASEMENT_CN_HINT = Regex("""负一|地下一|下一""")
+private val DIGITS_1_3 = Regex("""\d{1,3}""")
+private val FLOOR_SUFFIX_ARABIC = Regex("""^第?\s*(\d{1,3})\s*(?:层|楼|F|f)$""")
+private val CJK_CHAR = Regex("""[\u4e00-\u9fa5]""")
+private val ROOM_TRAILING_SUFFIX = Regex("""[室房户]+$""")
 
 private val CHINESE_DIGITS = mapOf(
     '一' to 1, '二' to 2, '三' to 3, '四' to 4, '五' to 5,

@@ -32,7 +32,6 @@ data class AppSettings(
     // --- 简化模式功能显隐（默认全部隐藏非高频项，仅 UI 开关，不动数据） ---
     val showBuildingTab: Boolean = false,
     val showInsightsTab: Boolean = false,
-    val showQuickSaveBar: Boolean = true,
     val enableBatchAndArchive: Boolean = false,
     val enableFullFormFields: Boolean = false,
     val enableMediaProTools: Boolean = false,
@@ -60,7 +59,6 @@ class SettingsStore(private val context: Context) {
                 workDistrict = preferences[WORK_DISTRICT].orEmpty(),
                 showBuildingTab = preferences[SHOW_BUILDING_TAB] ?: false,
                 showInsightsTab = preferences[SHOW_INSIGHTS_TAB] ?: false,
-                showQuickSaveBar = preferences[SHOW_QUICK_SAVE_BAR] ?: true,
                 enableBatchAndArchive = preferences[ENABLE_BATCH_AND_ARCHIVE] ?: false,
                 enableFullFormFields = preferences[ENABLE_FULL_FORM_FIELDS] ?: false,
                 enableMediaProTools = preferences[ENABLE_MEDIA_PRO_TOOLS] ?: false,
@@ -112,10 +110,6 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit { it[SHOW_INSIGHTS_TAB] = enabled }
     }
 
-    suspend fun setShowQuickSaveBar(enabled: Boolean) {
-        context.settingsDataStore.edit { it[SHOW_QUICK_SAVE_BAR] = enabled }
-    }
-
     suspend fun setEnableBatchAndArchive(enabled: Boolean) {
         context.settingsDataStore.edit { it[ENABLE_BATCH_AND_ARCHIVE] = enabled }
     }
@@ -144,7 +138,6 @@ class SettingsStore(private val context: Context) {
         val WORK_DISTRICT = stringPreferencesKey("work_district")
         val SHOW_BUILDING_TAB = booleanPreferencesKey("show_building_tab")
         val SHOW_INSIGHTS_TAB = booleanPreferencesKey("show_insights_tab")
-        val SHOW_QUICK_SAVE_BAR = booleanPreferencesKey("show_quick_save_bar")
         val ENABLE_BATCH_AND_ARCHIVE = booleanPreferencesKey("enable_batch_and_archive")
         val ENABLE_FULL_FORM_FIELDS = booleanPreferencesKey("enable_full_form_fields")
         val ENABLE_MEDIA_PRO_TOOLS = booleanPreferencesKey("enable_media_pro_tools")

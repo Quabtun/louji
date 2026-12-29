@@ -40,6 +40,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -73,6 +74,7 @@ import com.quabtun.louji.ui.theme.LocalLouJiGlassColors
 import com.quabtun.louji.ui.theme.LouJiGlassHairline
 import com.quabtun.louji.ui.theme.LouJiSquircleIconBadge
 import com.quabtun.louji.ui.theme.LocalLouJiStatusColors
+import com.quabtun.louji.ui.theme.louJiSwitchColors
 
 /**
  * Settings section rows for model configuration and one-shot AI ingestion.
@@ -87,7 +89,7 @@ internal fun AiSettingsSection(
 ) {
     FunctionSwitchRow(
         title = "启用 AI 大模型分析",
-        subtitle = "开启后赋能快速入库、建单识别与系统分享；外发文本强制本地脱敏，不传原图",
+        subtitle = "开启后赋能快速入库、建单识别与系统分享；外发文本强制本地脱敏，默认不传原图",
         checked = config.enabled,
         onChecked = onEnabledChange,
         tag = "ai_enabled_switch",
@@ -143,7 +145,7 @@ internal fun AiSettingsSection(
     LouJiGlassHairline(startIndent = 56.dp)
     SettingsRow(
         title = "AI 分析快速入库",
-        subtitle = "粘贴聊天/运单或选截图，本地脱敏后 AI 提取并去重入库，不传原图",
+        subtitle = "粘贴聊天/运单或选截图，本地脱敏后 AI 提取并去重入库，默认不传原图",
         icon = R.drawable.ic_export,
         modifier = Modifier.testTag("settings_ai_ingest"),
         onClick = onOpenIngest,
@@ -192,6 +194,7 @@ internal fun AiConfigSheet(
     var providerId by remember { mutableStateOf(config.providerId) }
     var baseUrl by remember { mutableStateOf(config.baseUrl) }
     var model by remember { mutableStateOf(config.model) }
+    var supportsVision by remember { mutableStateOf(config.supportsVision) }
     var apiKey by remember { mutableStateOf("") }
     var showKey by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
@@ -358,26 +361,47 @@ internal fun AiConfigSheet(
                 shape = RoundedCornerShape(12.dp),
             )
             Spacer(Modifier.height(10.dp))
-            val privacyStatus = LocalLouJiStatusColors.current
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
-                border = BorderStroke(1.dp, privacyStatus.info.copy(alpha = 0.35f)),
+                border = BorderStroke(
+                    1.dp,
+                    if (supportsVision) {
+                        LocalLouJiStatusColors.current.noStair.copy(alpha = 0.45f)
+                    } else {
+                        LocalLouJiStatusColors.current.info.copy(alpha = 0.35f)
+                    },
+                ),
             ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "敏感信息不出本地（强制保护）",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = privacyStatus.info,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "截图仅在本机离线 OCR，严禁上传原图；发送给云端模型前会自动在本地脱敏手机号、姓名、完整订单号、证件、密码、密钥与本机路径，手机尾号仅在本机提取回填。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "视觉大模型直接看图识别",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = if (supportsVision) {
+                                "已开启：将缩放压缩后的截图直接发给所配多模态模型（如 qwen-vl / glm-4v / gpt-4o-mini），跳过离线 OCR。"
+                            } else {
+                                "未开启：仅本机离线 OCR，脱敏文本后发给模型。离线识别小字效果较差，如使用视觉模型请打开。"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(
+                        checked = supportsVision,
+                        onCheckedChange = { supportsVision = it },
+                        modifier = Modifier.testTag("ai_supports_vision_switch"),
+                        colors = louJiSwitchColors(),
                     )
                 }
             }
@@ -435,7 +459,7 @@ internal fun AiConfigSheet(
                             providerId,
                             baseUrl,
                             model,
-                            false,
+                            supportsVision,
                             apiKey.takeIf { it.isNotBlank() },
                         ) { ok, message ->
                             saving = false
@@ -527,7 +551,7 @@ internal fun AiQuickIngestSheet(
             Spacer(Modifier.height(4.dp))
             Text(
                 "把聊天记录或运单文字粘进来，本地脱敏后由 AI 提取位置、楼层、房号和爬楼信息；" +
-                    "截图只在本机 OCR，不上传原图，入库前会先判重。",
+                    "截图默认只在本机 OCR、不上传原图（可在 AI 配置里显式开启视觉直读），入库前会先判重。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -727,7 +751,7 @@ internal fun AiQuickIngestSheet(
             if (!terminal) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "截图仅在本机离线 OCR，不上传原图；外发文本会在本地自动脱敏手机号、姓名、订单号、证件、密码与密钥。AI 不可用或返回异常时，建单页与系统分享会自动回退本地解析。",
+                    "截图默认仅在本机离线 OCR、不上传原图（开启视觉直读后才会发送给你配置的模型服务商）；外发文本会在本地自动脱敏手机号、姓名、订单号、证件、密码与密钥。AI 不可用或返回异常时，建单页与系统分享会自动回退本地解析。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

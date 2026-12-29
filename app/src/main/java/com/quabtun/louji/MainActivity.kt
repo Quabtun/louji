@@ -278,12 +278,18 @@ private fun LouJiRoot(
                 payload.imageMedia
             }
             // AI is strictly best-effort: any failure flows into the existing local pipeline.
+            var capturedLayout: com.quabtun.louji.util.StructuredOrderLayout? = null
             val aiExtracted = if (text.isNotEmpty() || payload.imageUri != null) {
                 when (
                     val outcome = container.aiOrderAnalyzer.analyze(
                         text = text,
                         imageUri = payload.imageUri,
                         overrideTrustList = TrustList.WHITELIST,
+                        workRegionHint = listOf(
+                            container.addressGeocoder.currentWorkCity(),
+                            container.addressGeocoder.currentWorkDistrict(),
+                        ).filter { it.isNotBlank() }.joinToString("").takeIf { it.isNotBlank() },
+                        onLayoutReady = { capturedLayout = it },
                     )
                 ) {
                     is AiAnalyzeOutcome.Success -> outcome.extracted
@@ -294,14 +300,23 @@ private fun LouJiRoot(
                 null
             }
             if (aiExtracted != null) {
+                // AI 成功分支也不丢小地图地标：合并 AI 地标 + 内部布局地标 + 调用方 OCR 地标。
+                val payloadLayoutLandmarks = payload.ocr?.let { OcrLayoutAnalyzer.analyze(it) }
+                    ?.miniMapLandmarks.orEmpty()
+                val mergedLandmarks = (aiExtracted.mapLandmarks +
+                    capturedLayout?.miniMapLandmarks.orEmpty() +
+                    payloadLayoutLandmarks)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                    .take(5)
                 return PreparedShare(
                     parsed = ParsedOrder(),
                     rawText = text,
                     ocr = null,
                     media = media,
                     aiExtracted = aiExtracted,
-                    referenceLandmarks = payload.ocr?.let { OcrLayoutAnalyzer.analyze(it) }
-                        ?.miniMapLandmarks.orEmpty(),
+                    referenceLandmarks = mergedLandmarks,
                 )
             }
             val fromText = if (text.isNotEmpty()) {

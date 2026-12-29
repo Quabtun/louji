@@ -585,6 +585,7 @@ fun RecordListScreen(
                                 items(
                                     count = recordsPaged.itemCount,
                                     key = recordsPaged.itemKey { it.record.id },
+                                    contentType = { "record_card" },
                                 ) { index ->
                                     val item = recordsPaged[index] ?: return@items
                                     Box(
@@ -642,7 +643,11 @@ fun RecordListScreen(
                                 )
                             }
                         } else {
-                            items(fallbackRecords, key = { it.record.id }) { item ->
+                            items(
+                                items = fallbackRecords,
+                                key = { it.record.id },
+                                contentType = { "record_card" },
+                            ) { item ->
                                 Box(
                                     modifier = Modifier.animateItemPlacement(
                                         animationSpec = if (reducedMotion) {

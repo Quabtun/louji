@@ -613,7 +613,8 @@ fun RecordEditScreen(
                             }
                             LocationStatus.UNMATCHED -> Text(
                                 modifier = Modifier.padding(top = 6.dp),
-                                text = "暂未自动匹配到坐标，可点击右侧图标重试或在地图拖动选点",
+                                text = ui.locationResolveHint
+                                    ?: "暂未自动匹配到坐标，可点击右侧图标重试或在地图拖动选点",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

@@ -119,7 +119,7 @@ class ClipboardOrderParserTest {
     fun splitsCompoundAddressIntoBuildingFloorRoom() {
         val a = ClipboardOrderParser.parse("阳光花园三期12栋2单元1804室")
         assertEquals("阳光花园三期12栋2单元", a.location)
-        assertEquals("1", a.floor)
+        assertEquals("18", a.floor)
         assertEquals("1804", a.roomNo)
 
         val b = ClipboardOrderParser.parse("锦绣公寓B座7楼702")
@@ -137,7 +137,7 @@ class ClipboardOrderParserTest {
     fun splitsRoomImmediatelyAfterBuildingMarkerWithoutSeparator() {
         val a = ClipboardOrderParser.parse("阳光花园3栋1804")
         assertEquals("阳光花园3栋", a.location)
-        assertEquals("1", a.floor)
+        assertEquals("18", a.floor)
         assertEquals("1804", a.roomNo)
 
         val b = ClipboardOrderParser.parse("锦绣公寓B座702")
@@ -152,11 +152,28 @@ class ClipboardOrderParserTest {
     }
 
     @Test
-    fun deriveFloorFromRoomUsesTheLeadingDigit() {
+    fun deriveFloorFromRoomHandlesPrefixesAndMultiDigitRooms() {
+        // 4 位纯数字取前 2 位
+        assertEquals("18", ClipboardOrderParser.deriveFloorFromRoom("1804"))
+        assertEquals("12", ClipboardOrderParser.deriveFloorFromRoom("1203"))
+        assertEquals("25", ClipboardOrderParser.deriveFloorFromRoom("2506"))
+        // 4 位带前导零：0104 → 1（不能落成「01」）；0004 → 0 层不存在 → null
+        assertEquals("1", ClipboardOrderParser.deriveFloorFromRoom("0104"))
+        assertEquals("5", ClipboardOrderParser.deriveFloorFromRoom("0502"))
+        assertNull(ClipboardOrderParser.deriveFloorFromRoom("0004"))
+        // 3 位纯数字取前 1 位
         assertEquals("3", ClipboardOrderParser.deriveFloorFromRoom("302"))
-        assertEquals("1", ClipboardOrderParser.deriveFloorFromRoom("1804"))
+        assertEquals("6", ClipboardOrderParser.deriveFloorFromRoom("601"))
+        // 字母前缀剥离后按 3 位处理
         assertEquals("5", ClipboardOrderParser.deriveFloorFromRoom("A502"))
-        assertEquals("2", ClipboardOrderParser.deriveFloorFromRoom("2-301"))
+        // 短横线：纯数字左侧 → 取右侧房号段推导
+        assertEquals("3", ClipboardOrderParser.deriveFloorFromRoom("2-301"))
+        // 短横线：「字母+数字」楼栋前缀 → 直接作楼层
+        assertEquals("B1", ClipboardOrderParser.deriveFloorFromRoom("B1-105"))
+        assertEquals("B2", ClipboardOrderParser.deriveFloorFromRoom("b2-201"))
+        // 1–2 位纯数字或不含数字：不猜
+        assertNull(ClipboardOrderParser.deriveFloorFromRoom("05"))
+        assertNull(ClipboardOrderParser.deriveFloorFromRoom("12"))
         assertNull(ClipboardOrderParser.deriveFloorFromRoom("无数字"))
         assertNull(ClipboardOrderParser.deriveFloorFromRoom(""))
         assertNull(ClipboardOrderParser.deriveFloorFromRoom(null))
@@ -231,7 +248,7 @@ class ClipboardOrderParserTest {
 
         assertEquals("江景苑2栋", parsed.location)
         assertEquals("2103", parsed.roomNo)
-        assertEquals("2", parsed.floor)
+        assertEquals("21", parsed.floor)
     }
 
     @Test
@@ -284,7 +301,7 @@ class ClipboardOrderParserTest {
         val c = ClipboardOrderParser.splitAddress("阳光花园（1804室）")
         assertEquals("阳光花园", c.location)
         assertEquals("1804", c.roomNo)
-        assertEquals("1", c.floor)
+        assertEquals("18", c.floor)
     }
 
     @Test

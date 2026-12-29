@@ -1760,7 +1760,11 @@ private fun BoxScope.MapCanvas(
                     )
                 } else {
                     LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                        items(ui.filteredMarkers) { pin ->
+                        items(
+                            items = ui.filteredMarkers,
+                            key = { it.recordId },
+                            contentType = { "map_pin_row" },
+                        ) { pin ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

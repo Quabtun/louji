@@ -10,6 +10,7 @@ import com.quabtun.louji.data.ShareIntake
 import com.quabtun.louji.data.ai.AiAnalyzeOutcome
 import com.quabtun.louji.data.ai.AiExtractedRecord
 import com.quabtun.louji.data.ai.AiOrderAnalyzer
+import com.quabtun.louji.data.ai.LocalPrivacyRedactor
 import com.quabtun.louji.data.db.AttachmentEntity
 import com.quabtun.louji.data.db.RecordEntity
 import com.quabtun.louji.model.AttachmentCategory
@@ -33,6 +34,7 @@ import com.quabtun.louji.util.FloorAutoFill
 import com.quabtun.louji.util.FloorDecision
 import com.quabtun.louji.util.OcrLayoutAnalyzer
 import com.quabtun.louji.util.ParsedOrder
+import com.quabtun.louji.util.StructuredOrderLayout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -77,6 +79,8 @@ data class RecordEditUiState(
     val resolvingLocation: Boolean = false,
     /** True after the address text was successfully matched to map coordinates. */
     val locationCoordinateMatched: Boolean = false,
+    /** 定位未匹配时的具体原因提示（门禁拦截 / 服务未初始化 / 查无此址等），为空时显示通用提示。 */
+    val locationResolveHint: String? = null,
     /** 极端特例：识别为现代小区但确实要爬楼时，手动展开爬楼与门状态卡片。 */
     val manualShowClimbDoor: Boolean = false,
     /** 用户手动点过「要爬 / 免爬」，之后不再按地址类型自动改写。 */
@@ -444,6 +448,11 @@ class RecordEditViewModel(
             } else {
                 state.locationCoordinateMatched
             },
+            locationResolveHint = if (cleared || textChanged) {
+                null
+            } else {
+                state.locationResolveHint
+            },
             draft = state.withCategoryDefault(draft),
         )
     }.also {
@@ -462,6 +471,7 @@ class RecordEditViewModel(
             state.copy(
                 locationAutoFilled = false,
                 locationCoordinateMatched = latitude != null && longitude != null,
+                locationResolveHint = null,
                 resolvingLocation = false,
                 draft = next.withCoordinates(latitude, longitude),
             )
@@ -493,7 +503,13 @@ class RecordEditViewModel(
         val location = _ui.value.draft.location.trim()
         if (location.isEmpty()) {
             addressResolveJob?.cancel()
-            _ui.update { it.copy(resolvingLocation = false, locationCoordinateMatched = false) }
+            _ui.update {
+                it.copy(
+                    resolvingLocation = false,
+                    locationCoordinateMatched = false,
+                    locationResolveHint = null,
+                )
+            }
             return
         }
         val state = _ui.value
@@ -509,6 +525,12 @@ class RecordEditViewModel(
         }
     }
 
+    /** 公开的工作城市/区县提示（仅省/市/区县名，绝不含精确街道/门牌/房号）；全空则 null。 */
+    private fun currentWorkRegionHint(): String? = listOf(
+        addressGeocoder?.currentWorkCity().orEmpty(),
+        addressGeocoder?.currentWorkDistrict().orEmpty(),
+    ).filter { it.isNotBlank() }.joinToString("").takeIf { it.isNotBlank() }
+
     /** 防抖触发按文字寻址（手动输入位置时用，避免输入中途频繁请求）。 */
     private fun scheduleAddressResolve(delayMs: Long) {
         addressResolveJob?.cancel()
@@ -520,16 +542,41 @@ class RecordEditViewModel(
 
     private suspend fun performAddressResolve(location: String) {
         if (location.isEmpty()) {
-            _ui.update { it.copy(resolvingLocation = false, locationCoordinateMatched = false) }
+            _ui.update {
+                it.copy(
+                    resolvingLocation = false,
+                    locationCoordinateMatched = false,
+                    locationResolveHint = null,
+                )
+            }
             return
         }
-        _ui.update { it.copy(resolvingLocation = true, locationCoordinateMatched = false) }
+        _ui.update {
+            it.copy(
+                resolvingLocation = true,
+                locationCoordinateMatched = false,
+                locationResolveHint = null,
+            )
+        }
         val landmarks = _ui.value.miniMapLandmarks
         val resolved = runCatching {
             repository.findReusableCoordinates(location)
                 ?: addressGeocoder?.resolve(location, referenceLandmarks = landmarks)
                     ?.let { it.latitude to it.longitude }
         }.getOrNull()
+        val failureHint = if (resolved == null) {
+            val publicLoc = runCatching {
+                ClipboardOrderParser.splitAddress(location).location
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: location
+            when {
+                addressGeocoder == null -> "未初始化地图解析服务，请手动点击定位按钮选点"
+                LocalPrivacyRedactor.shouldBlockExternalMapSearch(publicLoc) ->
+                    "地址含敏感词或纯房号，已跳过联网寻址，请手动调整"
+                else -> "未按「$location」匹配到坐标，可精简到小区/路名或点定位拖动"
+            }
+        } else {
+            null
+        }
         _ui.update { state ->
             // 代际校验：查询期间地址被改过则丢弃旧结果。
             if (state.draft.location.trim() != location) {
@@ -538,6 +585,7 @@ class RecordEditViewModel(
                 state.copy(
                     resolvingLocation = false,
                     locationCoordinateMatched = true,
+                    locationResolveHint = null,
                     locationAutoFilled = false,
                     draft = state.draft.copy(
                         latitude = resolved.first,
@@ -545,7 +593,11 @@ class RecordEditViewModel(
                     ),
                 )
             } else {
-                state.copy(resolvingLocation = false, locationCoordinateMatched = false)
+                state.copy(
+                    resolvingLocation = false,
+                    locationCoordinateMatched = false,
+                    locationResolveHint = failureHint,
+                )
             }
         }
     }
@@ -731,6 +783,7 @@ class RecordEditViewModel(
                     text = trimmed,
                     imageUri = null,
                     overrideTrustList = _ui.value.draft.trustList,
+                    workRegionHint = currentWorkRegionHint(),
                 )
             }.getOrElse {
                 if (it is CancellationException) throw it
@@ -819,8 +872,43 @@ class RecordEditViewModel(
                 }
             }
 
-            // 只跑一次本地 OCR，文本复用于 AI 与本地规则回退，绝不再重跑第二遍。
+            // 若用户启用了「视觉大模型直接看图」，直接把图片发给大模型，彻底跳过离线 ML Kit OCR。
             _ui.update { it.copy(aiAnalyzing = true) }
+            val useVision = runCatching { aiOrderAnalyzer.isVisionEnabled() }.getOrDefault(false)
+            if (useVision) {
+                val visionOutcome = runCatching {
+                    aiOrderAnalyzer.analyze(
+                        text = "",
+                        imageUri = uri,
+                        overrideTrustList = _ui.value.draft.trustList,
+                        workRegionHint = currentWorkRegionHint(),
+                    )
+                }.getOrElse { error ->
+                    if (error is CancellationException) throw error
+                    AiAnalyzeOutcome.Failed("视觉大模型识别失败")
+                }
+                _ui.update { it.copy(recognizing = false, aiAnalyzing = false) }
+                when (visionOutcome) {
+                    is AiAnalyzeOutcome.Success -> {
+                        val extracted = visionOutcome.extracted
+                        if (onAiExtracted != null) {
+                            onAiExtracted(extracted)
+                        } else {
+                            applyAiExtracted(extracted, overwrite = false)
+                            _ui.update { it.copy(message = "视觉大模型已识别并填入") }
+                        }
+                    }
+                    is AiAnalyzeOutcome.Failed -> _ui.update {
+                        it.copy(message = "视觉大模型识别失败：${visionOutcome.reason}")
+                    }
+                    AiAnalyzeOutcome.NotConfigured -> _ui.update {
+                        it.copy(message = "请先在设置中启用并配置视觉大模型")
+                    }
+                }
+                return@launch
+            }
+
+            // 未开启视觉模型时：跑一次本地 OCR，文本复用于 AI 与本地规则回退。
             val ocr = runCatching { recognizer.analyze(uri) }
                 .getOrElse { error ->
                     if (error is CancellationException) throw error
@@ -830,12 +918,17 @@ class RecordEditViewModel(
                 }
 
             if (ocr.rawText.isNotBlank()) {
+                // analyze() 会在发起网络请求前先做一次空间布局分析，用回调接住结果供下面两条路径复用；
+                // 但未配置 / 缺 key 等提前返回不会触发回调，所以取用处仍以重算兜底。
+                var analyzedLayout: StructuredOrderLayout? = null
                 val aiOutcome = runCatching {
                     aiOrderAnalyzer.analyze(
                         text = "",
                         imageUri = null,
                         preExtractedOcr = ocr,
                         overrideTrustList = _ui.value.draft.trustList,
+                        workRegionHint = currentWorkRegionHint(),
+                        onLayoutReady = { analyzedLayout = it },
                     )
                 }.getOrElse { error ->
                     if (error is CancellationException) throw error
@@ -845,10 +938,22 @@ class RecordEditViewModel(
                     aiOutcome.extracted.hasUsableFields()
                 ) {
                     val extracted = aiOutcome.extracted
+                    // AI 成功也补齐小地图地标：编辑页打开「地图校验」时始终持有小地图交叉锚点。
+                    val aiLayout = analyzedLayout ?: OcrLayoutAnalyzer.analyze(ocr)
+                    val mergedLandmarks = (extracted.mapLandmarks + aiLayout.miniMapLandmarks)
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                        .take(5)
                     _ui.update {
                         it.copy(
                             recognizing = false,
                             aiAnalyzing = false,
+                            miniMapLandmarks = if (mergedLandmarks.isEmpty()) {
+                                it.miniMapLandmarks
+                            } else {
+                                mergedLandmarks
+                            },
                         )
                     }
                     if (onAiExtracted != null) {
@@ -872,7 +977,7 @@ class RecordEditViewModel(
                 // 先用空间布局分析裁出订单核心区并取小地图公开地标，纯文本也能精准取名。
                 // 楼层兜底必须在 isEmpty 判断与 recognizedFields 展示之前合并，
                 // 否则确认弹窗会漏掉「楼层」字段。
-                val layout = OcrLayoutAnalyzer.analyze(ocr)
+                val layout = analyzedLayout ?: OcrLayoutAnalyzer.analyze(ocr)
                 val parsed = withMiniMapFloor(
                     parsed = ClipboardOrderParser.parse(layout.coreText.ifBlank { ocr.rawText }),
                     floorHint = layout.miniMapFloorHint,
@@ -1179,7 +1284,11 @@ class RecordEditViewModel(
             floorAutoFilledFromRoom = decision.autoFilledFromRoom,
             locationAutoFilled = if (autoFilledReplaced) false else locationAutoFilled,
             recognizedFields = extracted.labels(),
-            miniMapLandmarks = extracted.mapLandmarks,
+            miniMapLandmarks = (extracted.mapLandmarks + miniMapLandmarks)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(5),
             aiAnalyzing = false,
         )
     }
